@@ -130,9 +130,12 @@ try {
   check(new URL(page.url()).hash==='#naptar',"the federation calendar has a direct link ("+width+"px)");
   check(await page.locator('#officialCalendarPdf').getAttribute('href')==='https://www.slovak-fencing.sk/Source/SSZ/Kalendar_2026-27.pdf',
    "the original federation PDF is available ("+width+"px)");
-  const disputed=page.locator('.calendar-item').filter({hasText:'Jövő Bajnokai · 2. forduló'});
+  const disputed=page.locator('.calendar-item').filter({hasText:'Szlovák Kupa · 2. forduló'});
   check((await disputed.locator('time').evaluateAll(dates=>dates.map(el=>el.dateTime))).join(',')==='2026-12-05,2026-12-12'&&await disputed.locator('.calendar-review').isVisible(),
    "the federation's conflicting dates are displayed together ("+width+"px)");
+  const january=page.locator('.calendar-item').filter({hasText:'Jövő Bajnokai · 2. forduló'});
+  check(await january.locator('time').getAttribute('datetime')==='2027-01'&&await january.locator('.calendar-review').isVisible(),
+   "the Honvéd round shows January without inventing a day ("+width+"px)");
   check(await page.evaluate(()=>document.documentElement.scrollWidth-innerWidth)<=2,"the calendar fits the screen ("+width+"px)");
   await page.locator('#pastCalendar summary').click();
   check(await page.locator('#pastCalendar .calendar-item').filter({hasText:'Törekvés'}).isVisible(),"past calendar dates remain accessible ("+width+"px)");

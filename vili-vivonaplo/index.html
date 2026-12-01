@@ -1016,14 +1016,14 @@ function renderUpcoming(upcoming) {
 }
 
 const federationPdf='https://www.slovak-fencing.sk/Source/SSZ/Kalendar_2026-27.pdf';
-// Mini foil and Jövő Bajnokai from the monthly tables and the round lists (PDF v1.4).
+// Mini foil and Jövő Bajnokai from the monthly tables and the round lists (PDF v1.5).
 const federationDates=[
  {name:'Nemzetközi verseny',place:'Ostrava',category:'Mini tőr',dates:[['2026-10-10','2026-10-11']]},
  {name:'Szlovák Kupa · 1. forduló',place:'Pozsony (Bratislava)',category:'Mini tőr',dates:[['2026-10-31']]},
  {name:'Jövő Bajnokai · 1. forduló',place:'Törekvés',category:'U10 és U12 tőr',dates:[['2026-11-14']]},
  {name:'Nemzetközi verseny',place:'Opava',category:'Mini tőr',dates:[['2026-11-21','2026-11-22']]},
- {name:'Szlovák Kupa · 2. forduló',place:'Somorja (Šamorín)',category:'Mini tőr',dates:[['2026-12-05']]},
- {name:'Jövő Bajnokai · 2. forduló',category:'U10 és U12 tőr',dates:[['2026-12-05'],['2026-12-12','2026-12-13']],review:'A fordulólistán december 5. és a Honvéd szerepel. A havi táblázat december 12–13-at jelöl.'},
+ {name:'Szlovák Kupa · 2. forduló',place:'Somorja (Šamorín)',category:'Mini tőr',dates:[['2026-12-05'],['2026-12-12','2026-12-13']],review:'A fordulólista december 5-ét jelöli Somorján. A havi táblázat december 12–13-ra teszi a fordulót.'},
+ {name:'Jövő Bajnokai · 2. forduló',place:'Honvéd',category:'U10 és U12 tőr',month:'2027-01',review:'A fordulólista januárt jelöl, pontos nap nélkül.'},
  {name:'Szlovák Kupa · 3. forduló',place:'Somorja (Šamorín)',category:'Mini tőr',dates:[['2027-02-13']]},
  {name:'Jövő Bajnokai · 3. forduló',place:'Szombathely',category:'U10 és U12 tőr',dates:[['2027-02-20']]},
  {name:'Szlovák Kupa · 4. forduló',place:'Wrocław',category:'Mini tőr',dates:[['2027-03-13','2027-03-14']]},
@@ -1036,18 +1036,25 @@ const federationDates=[
 function renderCalendar(pastOpen){
  const day=today();
  const dateLabel=new Intl.DateTimeFormat('hu-HU',{year:'numeric',month:'long',day:'numeric'});
+ const monthLabel=new Intl.DateTimeFormat('hu-HU',{year:'numeric',month:'long'});
  const formatRange=([start,end])=>{
   const from=new Date(start+'T12:00:00'),to=end?new Date(end+'T12:00:00'):null;
   const label=to?(dateLabel.formatRange?.(from,to)||dateLabel.format(from)+' – '+dateLabel.format(to)):dateLabel.format(from);
   return '<time datetime="'+start+'">'+esc(label)+'</time>';
  };
- const list=items=>'<ul class="calendar-list">'+items.map(item=>'<li class="calendar-item">'+item.dates.map(formatRange).join(' <span aria-hidden="true">/</span><span class="screen-reader"> vagy </span> ')+
+ const formatDates=item=>item.month
+  ? '<time datetime="'+item.month+'">'+esc(monthLabel.format(new Date(item.month+'-01T12:00:00')))+'</time>'
+  : item.dates.map(formatRange).join(' <span aria-hidden="true">/</span><span class="screen-reader"> vagy </span> ');
+ const list=items=>'<ul class="calendar-list">'+items.map(item=>'<li class="calendar-item">'+formatDates(item)+
   '<h4>'+esc(item.name)+'</h4><p class="muted">'+esc([item.place,item.category].filter(Boolean).join(' · '))+'</p>'+
   (item.review?'<p class="calendar-review">Ellenőrizendő időpont</p><p class="muted">'+esc(item.review)+'</p>':'')+'</li>').join('')+'</ul>';
  const past=[],upcoming=[];
- for(const item of federationDates)(item.dates.at(-1).at(-1)<day?past:upcoming).push(item);
+ for(const item of federationDates){
+  const finished=item.month?item.month<day.slice(0,7):item.dates.at(-1).at(-1)<day;
+  (finished?past:upcoming).push(item);
+ }
  return '<div class="calendar-view"><section class="card calendar-intro"><p>2026/27 · Mini tőr és Jövő Bajnokai (U10, U12)</p>'+
-  '<p class="muted">Szlovák Vívószövetség · 1.4-es változat, 2026. október 20.</p>'+
+  '<p class="muted">Szlovák Vívószövetség · 1.5-ös változat, 2026. november 21.</p>'+
   '<a id="officialCalendarPdf" class="calendar-link" href="'+federationPdf+'" target="_blank" rel="noopener noreferrer">Teljes hivatalos naptár (PDF)</a></section>'+
   '<section class="calendar-section" aria-labelledby="upcomingCalendarHeading"><h3 id="upcomingCalendarHeading">Közelgő időpontok</h3>'+
   (upcoming.length?list(upcoming):'<p class="muted">Ebben az idényben elfogytak a közelgő időpontok.</p>')+'</section>'+
