@@ -122,6 +122,16 @@ function cleanEvidence(value:any){
  return {title,rows,pool_results,source:"Fencing Time Live",observed_at:new Date().toISOString()};
 }
 function isFTLSchedule(v:unknown){return isFTL(v)&&/^\/tournaments\/eventSchedule\/[a-f0-9]{32}\/?$/i.test(new URL(String(v)).pathname)}
+function isSamorinMiniFoilCup(title:string, city:string){
+ const normalize=(value:string)=>value.normalize("NFD").replace(/[\u0300-\u036f]/g,"").toLowerCase();
+ const competition=normalize(title);
+ const location=normalize(city+" "+title);
+ return /\b(samorin|somorja)\b/.test(location)
+  && /\b(slovensky\s+pohar|slovak(?:ian)?\s+cup|szlovak\s+kupa)\b/.test(competition)
+  && /\b(u[ -]?11|mini[ -]?(?:ziaci|zaci))\b/.test(competition)
+  && /\b(foil|fleuret|fleret|tor|floret)\b/.test(competition)
+  && !/\b(girls?|women|female|lany|noi|ziacky|zacky|miniziacky|minizacky)\b/.test(competition);
+}
 async function collectorAction(req:Request,action:string){
  if(!await collectorOK(req))return err("Érvénytelen adatgyűjtő-jogosultság",401);
  if(action==="collector-schedule"){
@@ -163,11 +173,28 @@ async function collectorAction(req:Request,action:string){
    if(existing.error)throw existing.error;
    if(existing.data)return json({ok:true,id:existing.data.id,existing:true});
    const title=safeStr(body.name,160).trim();
+   const city=safeStr(body.city,180);
    const category=safeStr(body.category,100).trim();
+   if(/^\/events\/competitors\/[a-f0-9]{32}$/i.test(new URL(url).pathname)&&isSamorinMiniFoilCup(title+" "+category,city)){
+      const {data:planned,error:planError}=await sb.from("events").select("id,source_url").eq("date",body.date).eq("source_evidence->>ftl_discovery","sk-cup-samorin-u11").maybeSingle();
+      if(planError)throw planError;
+      if(planned){
+         if(isFTL(planned.source_url))return err("A versenyszám már hozzá van rendelve",409);
+         let change=sb.from("events").update({source_url:url,source_status:"scanning"}).eq("id",planned.id);
+         change=planned.source_url===null?change.is("source_url",null):change.eq("source_url",planned.source_url);
+         const {data:linked,error:linkError}=await change.select("id,source_url").maybeSingle();
+         if(linkError)throw linkError;
+         if(linked?.source_url===url)return json({ok:true,id:linked.id,existing:true});
+         const {data:current,error:currentError}=await sb.from("events").select("source_url").eq("id",planned.id).maybeSingle();
+         if(currentError)throw currentError;
+         if(current?.source_url===url)return json({ok:true,id:planned.id,existing:true});
+         return err("A verseny közben módosult",409);
+      }
+   }
    const separator=category?-1:title.indexOf(" - ");
    const name=separator<0?title:title.slice(separator+3).trim()||title;
    const division=separator<0?category:safeStr(title.slice(0,separator),100).trim();
-   const {data,error}=await sb.from("events").insert({name,date:body.date,city:safeStr(body.city,180),category:division,source_url:url,source_status:"scanning",source_evidence:cleanEvidence(body.evidence)}).select("id").single();
+   const {data,error}=await sb.from("events").insert({name,date:body.date,city,category:division,source_url:url,source_status:"scanning",source_evidence:cleanEvidence(body.evidence)}).select("id").single();
    if(error)throw error;return json({ok:true,id:data.id,existing:false});
  }
  if(action==="collector-update"){
