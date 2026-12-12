@@ -5,6 +5,13 @@ A meglévő `vili-vivonaplo` Supabase Edge Function `collector-schedule`,
 Supabase service-role kulcsot. A `VILI_TOKEN` SHA-256 lenyomatának aktív
 bejegyzéssel kell rendelkeznie az `ftl_collector_keys` táblában.
 
+## Belépés helyreállítása
+
+A [frissítési segéd](https://zrfsro.github.io/gsm-api-go-client-sourcey-docs/vili-vivonaplo/nas/frissites.html) a meglévő projektet és a profilkötetet használja. Az alkalmazás webes frissítése önmagában nem módosítja a NAS programját.
+A beágyazott parancs a gyűjtő tömörített másolatát tartalmazza. A programot a konténer indulásakor helyben bontja ki. A gyűjtő a /tmp/vili-session.mjs fájlt használja. Csatolt forrásfájl esetén a fájlt cseréld.
+
+A külön NAS-profilban használd a saját Google-fiókodat. Lejáratkor a gyűjtő egyszer megpróbálja az FTL saját Google gombját a munkalapján, ha az egyértelműen azonosítható. A szolgáltató jóváhagyását, fiókválasztását vagy jelszókérését csak a tulajdonos végezheti el a saját belépési lapján. A gyűjtő nem másol sütiket. A próbálkozást a /state/google-attempt jelzi újraindítás után is. Ezt csak igazoltan elérhető védett versenyoldal után törli. A visszakapcsolás kikapcsolható az FTL_GOOGLE_RECONNECT=0 beállítással. Az önellenőrzés nem indít belépést.
+
 ## Működés
 
 - A NAS-on külön Chromium-profil őrzi a Fencing Time Live-belépést.

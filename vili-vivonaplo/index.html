@@ -1144,15 +1144,20 @@ $('workspace').addEventListener('click',e=>{
 function timeFromSchedule(schedule){
  return String(schedule||'').match(/\b(?:[01]?\d|2[0-3]):[0-5]\d\b/)?.[0];
 }
+const loginHelp='A Fencing Time Live új belépést kér a NAS böngészőjében. Ott lépj be a megszokott Google-fiókkal. A gyűjtő ezután magától folytatja a frissítést. Az asszókat addig is beírhatod.';
+function importWarning(event){
+ if(event.source_status!=='login_required'||raceIsFinished(event))return '';
+ return '<p role="status">'+(role==='admin'?loginHelp:'Az automatikus frissítés szünetel. A helyszíni bejegyzéseket továbbra is láthatod.')+'</p>';
+}
 function raceEntries(event){
  const url=event.source_url||event.source_evidence?.ftl_tournament_schedule||'';
  const id=url.match(/^https:\/\/(?:www\.)?fencingtimelive\.com\/events\/(?:view|competitors|results)\/([a-f0-9]{32})(?:[/?#]|$)/i)?.[1];
  if(id){
   const base='https://www.fencingtimelive.com/events/';
-  return (event.source_status==='login_required'?'<p>A NAS új bejelentkezést kér. Az automatikus eredmények addig szünetelnek.</p>':'')+'<p><a target="_blank" rel="noopener noreferrer" href="'+base+'competitors/'+id+'">Nevezési lista ↗</a> · <a target="_blank" rel="noopener noreferrer" href="'+base+'view/'+id+'">Élő verseny ↗</a></p>';
+  return importWarning(event)+'<p><a target="_blank" rel="noopener noreferrer" href="'+base+'competitors/'+id+'">Nevezési lista ↗</a> · <a target="_blank" rel="noopener noreferrer" href="'+base+'view/'+id+'">Élő verseny ↗</a></p>';
  }
  const program=[url,event.source_evidence?.ftl_tournament_schedule].find(u=>/^https:\/\/(?:www\.)?fencingtimelive\.com\/tournaments\/eventSchedule\/[a-f0-9]{32}/i.test(u||''));
- if(program)return '<p><a target="_blank" rel="noopener noreferrer" href="'+esc(program)+'">Versenyprogram ↗</a> · A névsort még keressük.</p>';
+ if(program)return importWarning(event)+'<p><a target="_blank" rel="noopener noreferrer" href="'+esc(program)+'">Versenyprogram ↗</a> · A névsort még keressük.</p>';
  if(event.rank!=null||event.bouts?.length)return '';
  return '<p class="muted">A nevezési lista még nincs összekapcsolva a naplóval.</p>'+
  (role==='admin'?'<button type="button" class="secondary" data-connect data-edit="'+esc(event.id)+'">Lista vagy program linkjének megadása</button>':'');
@@ -1256,9 +1261,15 @@ function updateSourceNotice() {
  panel.hidden=tab!=='settings'||role!=='admin';
  if(panel.hidden) return;
  const lastSeen=Date.parse(collector.last_seen||'');
- let text='A NAS adatgyűjtője elérhető.';
- if(events.some(event=>event.source_status==='login_required')) text='A Fencing Time Live belépése lejárt a NAS-on.';
- else if(!lastSeen||Date.now()-lastSeen>45*60000) text='A NAS gyűjtője nem jelentkezett az elmúlt 45 percben.';
+ const recent=events.filter(e=>e.source_checked_at&&['updated','complete','no_results','login_required'].includes(e.source_status))
+  .sort((a,b)=>Date.parse(b.source_checked_at)-Date.parse(a.source_checked_at));
+ const latest=recent[0];
+ const stale=!lastSeen||Date.now()-lastSeen>45*60000;
+ const needsLogin=latest?latest.source_status==='login_required':events.some(e=>e.source_status==='login_required'&&!raceIsFinished(e));
+ let text=stale?'A NAS gyűjtője nem jelentkezett az elmúlt 45 percben. Ellenőrizd a két konténert.':
+  needsLogin?loginHelp:'A NAS adatgyűjtője elérhető.';
+ if(lastSeen)text+=' Utolsó kapcsolat a NAS-sal: '+new Date(lastSeen).toLocaleString('hu-HU',{timeZone:'Europe/Bratislava'})+'.';
+ if(stale||needsLogin)panel.open=true;
  $('sourceText').textContent=text;
 }
 

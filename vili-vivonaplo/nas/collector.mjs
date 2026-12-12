@@ -1,4 +1,4 @@
-import {writeFileSync,readFileSync,existsSync,mkdirSync} from 'node:fs';
+import {unlinkSync,writeFileSync,readFileSync,existsSync,mkdirSync} from 'node:fs';
 import {setTimeout as sleep} from 'node:timers/promises';
 const API=process.env.VILI_API, TOKEN=process.env.VILI_TOKEN;
 const TEST=process.argv.includes('--self-test'),STATE=TEST?'/state/discovery-test-status.json':'/state/status.json';
@@ -16,6 +16,8 @@ class CDP {
 }
 // Only visible competition tables are read; no cookies or account credentials are exported.
 export function extractPage(){
+ if(!['https://www.fencingtimelive.com','https://fencingtimelive.com'].includes(location.origin))return {loaded:false};
+ if(/^\/account\/login\/?$/i.test(location.pathname)||document.querySelector('#loginForm,input[type="password"]'))return {login:true,loaded:false};
  const txt=e=>(e?.innerText||'').trim(),norm=s=>String(s).normalize('NFD').replace(/[\u0300-\u036f]/g,'').replace(/\s+/g,' ').trim().toUpperCase();
  const me=s=>norm(s)==='STERMENSZKY VILMOS';
  const fullName=e=>[txt(e.querySelector('.tcln')),txt(e.querySelector('.tcfn'))].join(' ').trim();
@@ -73,10 +75,66 @@ async function browser(){
  if(!target){target=await(await fetch('http://127.0.0.1:9222/json/new?about:blank',{method:'PUT'})).json();}
  targetId=target.id;writeFileSync(targetFile,targetId);client=await CDP.connect(target.webSocketDebuggerUrl);await client.call('Page.enable');return client;
 }
-async function visit(url){
+// Runs only on the dedicated collector tab. No credentials or cookies are read.
+export function beginGoogleSession(){
+ if(location.origin!=='https://www.fencingtimelive.com'||!/^\/account\/login\/?$/i.test(location.pathname))return false;
+ const visible=e=>e.getClientRects().length&&!e.disabled;
+ if(document.querySelector('iframe[src*="captcha"],.g-recaptcha,.h-captcha,[role="alert"]:not(:empty)'))return false;
+ const buttons=[...document.querySelectorAll('button,a[href],input[type="submit"],[role="button"]')].filter(e=>{
+  if(!visible(e))return false;
+  const desc=[e.innerText,e.title,e.getAttribute('aria-label'),e.getAttribute('value'),e.className,e.id,e.querySelector('img')?.alt,e.querySelector('img')?.getAttribute('src'),e.querySelector('[class*="google"]')?.className].join(' ');
+  if(!/\bgoogle\b/i.test(desc)||/register|sign up/i.test(desc))return false;
+  const endpoint=e.href||e.getAttribute('formaction')||e.form?.action;
+  if(endpoint&&new URL(endpoint,location.href).origin!==location.origin)return false;
+  return !e.form?.querySelector('input[type="password"]')||e.type==='button';
+ });
+ if(buttons.length!==1)return false;
+ const remember=[...document.querySelectorAll('input[type="checkbox"]')].filter(e=>/remember/i.test(e.name+' '+e.id+' '+e.labels?.[0]?.innerText));
+ if(remember.length===1&&!remember[0].checked&&!remember[0].disabled)remember[0].click();
+ buttons[0].click();
+ return true;
+}
+export class LoginRequired extends Error {
+ constructor(){super('FTL login required')}
+}
+const lockFile='/state/google-attempt';
+const sessionLock={
+ locked:()=>TEST||process.env.FTL_GOOGLE_RECONNECT==='0'||existsSync(lockFile),
+ lock:()=>writeFileSync(lockFile,'pending',{flag:'wx'}),
+ clear:()=>{if(!TEST&&existsSync(lockFile))unlinkSync(lockFile)}
+};
+export async function readWithSession(url,read,renew,lock=sessionLock){
+ let page=await read(url);
+ if(page.login&&!lock.locked()){
+  lock.lock();
+  if(await renew())page=await read(url);
+ }
+ if(page.login)throw new LoginRequired();
+ // Only a protected page confirms access. The home page may be public.
+ if(page.loaded&&isFTL(page.url)&&/^\/(events|pools|tableaus|tournaments)\//i.test(new URL(page.url).pathname)
+    &&(page.confirmed||page.links?.some(l=>isFTL(l.url)&&/\/(events|pools|tableaus)\//i.test(new URL(l.url).pathname)))){
+  lock.clear();
+ }
+ return page;
+}
+async function reconnect(){
+ const c=await browser();
+ try{
+  if(!await c.evaluate('('+beginGoogleSession.toString()+')()'))return false;
+  // Wait for the provider to return. Never select an account or approve consent/2FA.
+  for(let n=0;n<30;n++){
+   await sleep(500);
+   const returned=await c.evaluate("location.origin==='https://www.fencingtimelive.com' && !/^[/]account[/]/i.test(location.pathname) && document.readyState==='complete'").catch(()=>false);
+   if(returned)return true;
+  }
+ }catch{}
+ return false;
+}
+async function visit(url){return readWithSession(url,readPage,reconnect)}
+async function readPage(url){
  if(!isFTL(url))throw Error('Unapproved source host');const c=await browser();await c.call('Page.navigate',{url});
  const samePage=u=>typeof u==='string'&&u.split('#')[0]===url.split('#')[0];
- let last;for(let n=0;n<80;n++){await sleep(500);try{last=await c.evaluate(extraction);if(last.login)return last;if(!samePage(last.url))continue;if(last.loaded&&(last.confirmed||last.links.length>10||last.tournaments.length>0)&&n>=5)return last;}catch{}}
+ let last;for(let n=0;n<80;n++){await sleep(500);try{last=await c.evaluate(extraction);if(last.login){if(n>=2)return last;continue;}if(!samePage(last.url))continue;if(last.loaded&&(last.confirmed||last.links.length>10||last.tournaments.length>0)&&n>=5)return last;}catch{}}
  if(samePage(last?.url)&&last.loaded)return last;throw Error('Competition page did not finish loading: '+url);
 }
 const eventPath=/^\/events\/(?:view|competitors)\/[a-f0-9]{32}\/?$/i;
@@ -122,11 +180,11 @@ export async function resolveScheduledEvent(event,loadPage,saveSource){
  return {status:'linked',event:{...event,source_url:url}};
 }
 async function collect(event){
- const first=await visit(event.source_url);if(first.login){await api('update',{event_id:event.id,source_url:event.source_url,status:'login_required'});return 'login_required'}
+ const first=await visit(event.source_url);if(first.login)throw new LoginRequired();
  const eventId=new URL(event.source_url).pathname.split('/').find(x=>/^[A-F0-9]{32}$/i.test(x));
  const urls=[...new Set(first.links.map(l=>l.url).filter(u=>isFTL(u)&&u.includes(eventId)&&/\/(events\/results|pools\/scores|tableaus\/scores)\//.test(u)))];
  let confirmed=first.confirmed,rank=null,field_size=null,bouts=[],evidence=[...(first.rows||[])],pool=0;const poolResults=new Map();
- for(const url of urls){const page=url===event.source_url?first:await visit(url);if(page.login)throw Error('FTL login expired during import');confirmed ||= page.confirmed;evidence.push(...page.rows);if(page.rank!==null){rank=page.rank;field_size=page.field_size}
+ for(const url of urls){const page=url===event.source_url?first:await visit(url);if(page.login)throw new LoginRequired();confirmed ||= page.confirmed;evidence.push(...page.rows);if(page.rank!==null){rank=page.rank;field_size=page.field_size}
   const round=url.includes('/pools/scores/')?++pool:0;bouts.push(...page.bouts.map(b=>({...b,stage:round?'Csoport '+round:b.stage})));
   if(round&&page.poolOpponents?.length)poolResults.set(url.split("/").pop(),{round_id:url.split("/").pop(),round,opponents:page.poolOpponents});
   for(const p of page.pool_results||[])poolResults.set(p.round_id,{...poolResults.get(p.round_id),...p,...(round?{round}: {})});
@@ -143,11 +201,11 @@ let lastDiscovery=0,discoveryState=null;
 async function discover(){
  if(!discoveryState){
  if(Date.now()-lastDiscovery<600000)return;
- const home=await visit('https://www.fencingtimelive.com/');if(home.login)return;
+ const home=await visit('https://www.fencingtimelive.com/');if(home.login)throw new LoginRequired();
  const c=await browser(),countries=(process.env.DISCOVERY_COUNTRIES||'HUN,SVK,CZE').split(',');let candidates=[];
  for(const filter of ['Last 10 days','Next 7 days']){
   const clicked=await c.evaluate(`(()=>{const a=Array.from(document.querySelectorAll('a')).find(a=>a.textContent.trim()===${JSON.stringify(filter)});if(!a)return false;a.click();return true})()`);if(!clicked)throw Error('Tournament filter missing: '+filter);
-  let page;for(let n=0;n<60;n++){await sleep(500);page=await c.evaluate(extraction);if(n>=9&&page.loaded)break;}
+  let page;for(let n=0;n<60;n++){await sleep(500);page=await c.evaluate(extraction);if(page.login)throw new LoginRequired();if(n>=9&&page.loaded)break;}
   if(!page.loaded)throw Error('Tournament list did not finish loading');
   if(TEST)log('discovery_filter',{filter,rows:page.tournaments.length,sample:page.tournaments.slice(0,2)});candidates.push(...page.tournaments);
  }
@@ -177,21 +235,57 @@ async function discover(){
  }
 }
 const completedChecks=new Map();
-async function main(){
- if(!API||!TOKEN)throw Error('Missing collector configuration');mkdirSync('/state',{recursive:true});log('starting');
- while(true){const started=Date.now();try{
-  const schedule=await api('schedule');let login=false;
+export async function runCycle(schedule,load,importEvent,search,send,report,reset){
+ let errors=0;
+ const events=[...schedule.events];
+ try{
   for(const pending of schedule.pending_events||[]){
    try{
-    const resolved=await resolveScheduledEvent(pending,visit,body=>api('discover',body));
-    log('scheduled_'+resolved.status,{event:pending.name});
-    login ||= resolved.status==='login_required';
-    if(resolved.event)schedule.events.push(resolved.event);
-   }catch(err){client?.close();client=null;log('scheduled_error',{event:pending.name,message:err.message});}
+    const resolved=await resolveScheduledEvent(pending,load,body=>send('discover',body));
+    if(resolved.status==='login_required')throw new LoginRequired();
+    report('scheduled_'+resolved.status,{event:pending.name});
+    if(resolved.event)events.push(resolved.event);
+    else if(pending.source_status==='login_required'&&isFTL(pending.source_url))
+      await send('update',{event_id:pending.id,source_url:pending.source_url,status:'scanning'});
+   }catch(err){
+    if(err instanceof LoginRequired)throw err;
+    errors++;reset();report('scheduled_error',{event:pending.name,message:err.message});
+   }
   }
-  for(const e of schedule.events){if(e.source_status==='complete'&&Date.now()-(completedChecks.get(e.id)||0)<3600000)continue;try{const status=await collect(e);login ||= status==='login_required';if(status==='complete')completedChecks.set(e.id,Date.now());}catch(err){client?.close();client=null;await api('update',{event_id:e.id,source_url:e.source_url,status:'error',message:err.message}).catch(()=>{});log('event_error',{message:err.message})}}
-  if(!login)await discover();
-  log(login?'login_required':'waiting',{events:schedule.events.length,next_check_seconds:60});
+  for(const e of events){
+   if(e.source_status==='complete'&&Date.now()-(completedChecks.get(e.id)||0)<3600000)continue;
+   try{
+    const status=await importEvent(e);
+    if(status==='login_required')throw new LoginRequired();
+    if(status==='complete')completedChecks.set(e.id,Date.now());
+   }catch(err){
+    if(err instanceof LoginRequired)throw err;
+    errors++;reset();
+    if(e.source_status!=='complete')await send('update',{event_id:e.id,source_url:e.source_url,status:'error',message:err.message}).catch(()=>{});
+    report('event_error',{message:err.message});
+   }
+  }
+  await search();
+  return errors?'error':'waiting';
+ }catch(err){
+  if(!(err instanceof LoginRequired))throw err;
+  discoveryState=null;lastDiscovery=0;
+  // The profile is shared. Stop immediately and do not replace finished results.
+  const seen=new Set();
+  for(const e of [...events,...(schedule.pending_events||[])]){
+   if(seen.has(e.id)||!isFTL(e.source_url)||['complete','login_required'].includes(e.source_status))continue;
+   seen.add(e.id);
+   await send('update',{event_id:e.id,source_url:e.source_url,status:'login_required'}).catch(()=>report('status_update_failed',{id:e.id}));
+  }
+  return 'login_required';
+ }
+}
+async function main(){
+ if(!API||!TOKEN)throw Error('Missing collector configuration');mkdirSync('/state',{recursive:true});log('starting',{version:'session_recovery_v1'});
+ while(true){const started=Date.now();try{
+  const schedule=await api('schedule');
+  const status=await runCycle(schedule,visit,collect,discover,api,log,()=>{client?.close();client=null});
+  log(status,{events:schedule.events.length,next_check_seconds:60});
  }catch(err){log('error',{message:err.message});client?.close();client=null;}
  await sleep(Math.max(1000,60000-(Date.now()-started)));
  }

@@ -1,0 +1,34 @@
+<!doctype html>
+<html lang="hu"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Vívónapló · NAS-frissítés</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#f3f6f9;color:#142e47;font:17px/1.55 system-ui}main{max-width:660px;margin:6vh auto;padding:24px}header{font-weight:700;color:#386388}h1{font-size:clamp(28px,6vw,40px);line-height:1.15;letter-spacing:-.04em}ol{padding-left:22px}li{margin:16px 0;padding-left:4px}code{overflow-wrap:anywhere}button{background:#154c72;color:white;border:0;border-radius:10px;padding:15px 20px;font:bold 16px system-ui}button:disabled{opacity:.55}textarea{width:100%;height:100px;border-radius:8px;padding:10px}aside{background:white;border-left:4px solid #da992b;padding:16px;margin:22px 0}a{color:#154c72}p[role]{font-weight:600}
+</style>
+<main><header>Vili vívónaplója</header>
+<h1>A NAS adatgyűjtőjének frissítése</h1>
+<p>Az alábbi gomb a gyűjtő új indítási parancsát másolja. A frissítéshez nem kell ide jelszót vagy beállításokat beillesztened.</p>
+<ol>
+<li>A Synology Container Managerben nyisd meg a Vívónapló meglévő projektjét. Mentsd el biztonságos helyre a jelenlegi YAML-t, hogy vissza lehessen állítani.</li>
+<li>Ha a <code>collector</code> szolgáltatás a <code>./collector.mjs</code> fájlt csatolja, cseréld a fájlt <a href="./collector.mjs" download>az új gyűjtőre</a>, majd hozd létre újra a gyűjtő konténerét. Ebben az esetben hagyd ki a következő lépést.</li>
+<li>Beágyazott program esetén a <code>collector</code> szolgáltatásban jelöld ki a <code>command:</code> teljes blokkját a sor elejétől, a behúzott régi parancsokkal együtt. Cseréld az alábbi gombbal másolt szövegre. A <code>command:</code> a <code>collector</code> alatti <code>environment:</code> sorral egy szintre kerüljön. Mentsd a projektet és építsd újra.</li>
+</ol>
+<button disabled>Új parancs másolása</button><p role="status">A gyűjtő betöltése…</p>
+<textarea hidden readonly aria-label="Új command blokk"></textarea>
+<aside>Őrizd meg a böngésző profilját, mindkét kötetet és a meglévő kapcsolódási adatokat. A projektet ne töröld. Ha eltér a beállítások szerkezete, hagyd érintetlenül.</aside>
+<h2>Belépés és ellenőrzés</h2>
+<p>A NAS böngészőjében a 7901-es porton lépj be a szokásos Google-fiókkal. Ha elérhető, jelöld be a <b>Remember me</b> opciót. Az adatgyűjtő naplójában a <code>session_recovery_v1</code> az új változatot jelzi. Az <code>imported</code> sikeres versenybeolvasást igazol. A <code>waiting</code> önmagában még nem igazolja a belépést.</p>
+</main>
+<script type="module">
+const btn=document.querySelector('button'),msg=document.querySelector('[role]'),area=document.querySelector('textarea');
+try{
+ const res=await fetch('./collector.mjs',{cache:'no-store'});
+ const source=await res.text();
+ if(!res.ok||!source.startsWith('import {')||!source.includes('session_recovery_v1'))throw Error();
+ const data=await new Response(new Blob([source]).stream().pipeThrough(new CompressionStream('gzip'))).arrayBuffer();
+ const encoded=btoa(String.fromCharCode(...new Uint8Array(data)));
+ const script="process.env.VILI_RUN='1';const fs=require('node:fs');fs.writeFileSync('/tmp/vili-session.mjs',require('node:zlib').gunzipSync(Buffer.from('"+encoded+"','base64')));import('file:///tmp/vili-session.mjs')";
+ area.value='    command: '+JSON.stringify(['node','-e',script]);
+ btn.disabled=false;msg.textContent='A parancs elkészült.';
+ btn.onclick=async()=>{try{await navigator.clipboard.writeText(area.value);msg.textContent='A parancs a vágólapon van. Illeszd be a Synology projektbe.'}catch{area.hidden=false;area.select();msg.textContent='Másold ki a kijelölt parancsot.'}};
+}catch{msg.textContent='A parancs nem tölthető be. Nyisd meg az oldalt friss Safariban vagy Chrome-ban.'}
+</script></html>
