@@ -28,10 +28,11 @@ export function extractPage(){
  if(location.pathname.includes('/pools/results/')&&out.rank!==null){out.pool_results.push({round_id:location.pathname.split('/').pop(),overall_rank:out.rank,overall_size:out.field_size});out.rank=null;out.field_size=null;}
  for(const table of document.querySelectorAll('.poolTable')){
   const rows=Array.from(table.querySelectorAll('tr.poolRow')),mine=rows.find(r=>me(txt(r.querySelector('.poolCompName'))));if(!mine)continue;
+  out.poolOpponents=rows.filter(r=>r!==mine).map(r=>txt(r.querySelector(".poolCompName"))).filter(Boolean);
   out.confirmed=true;out.rows.push(txt(mine));const myPos=Number(txt(mine.querySelector('.poolPos')));
   const stats=rows.map(r=>{const c=Array.from(r.cells).slice(-5).map(txt);return {r,v:Number(c[0]),ratio:Number(c[1]),ts:Number(c[2]),tr:Number(c[3]),ind:Number(c[4])}}),mineStats=stats.find(s=>s.r===mine);
   const better=(a,b)=>a.ratio>b.ratio||(a.ratio===b.ratio&&(a.ind>b.ind||(a.ind===b.ind&&a.ts>b.ts)));
-  if(stats.every(s=>[s.v,s.ratio,s.ts,s.tr,s.ind].every(Number.isFinite))){const rank=1+stats.filter(s=>better(s,mineStats)).length;out.pool_results.push({round_id:location.pathname.split('/').pop(),pool_rank:rank,pool_size:rows.length,wins:mineStats.v,touches_scored:mineStats.ts,touches_received:mineStats.tr,provisional:stats.reduce((n,s)=>n+s.v,0)<rows.length*(rows.length-1)/2});}
+  if(stats.every(s=>[s.v,s.ratio,s.ts,s.tr,s.ind].every(Number.isFinite))){const rank=1+stats.filter(s=>better(s,mineStats)).length;out.pool_results.push({round_id:location.pathname.split('/').pop(),opponents:out.poolOpponents,pool_rank:rank,pool_size:rows.length,wins:mineStats.v,touches_scored:mineStats.ts,touches_received:mineStats.tr,provisional:stats.reduce((n,s)=>n+s.v,0)<rows.length*(rows.length-1)/2});}
   for(const opponent of rows){if(opponent===mine)continue;const theirPos=Number(txt(opponent.querySelector('.poolPos'))),my=txt(mine.cells[theirPos+1]),their=txt(opponent.cells[myPos+1]);
    if(!/^[VD]?\d+$/.test(my)||!/^[VD]?\d+$/.test(their))continue;
    out.bouts.push({stage:'Csoport',opponent:txt(opponent.querySelector('.poolCompName')),my_score:Number(my.replace(/^[VD]/,'')),their_score:Number(their.replace(/^[VD]/,''))});
@@ -127,6 +128,7 @@ async function collect(event){
  let confirmed=first.confirmed,rank=null,field_size=null,bouts=[],evidence=[...(first.rows||[])],pool=0;const poolResults=new Map();
  for(const url of urls){const page=url===event.source_url?first:await visit(url);if(page.login)throw Error('FTL login expired during import');confirmed ||= page.confirmed;evidence.push(...page.rows);if(page.rank!==null){rank=page.rank;field_size=page.field_size}
   const round=url.includes('/pools/scores/')?++pool:0;bouts.push(...page.bouts.map(b=>({...b,stage:round?'Csoport '+round:b.stage})));
+  if(round&&page.poolOpponents?.length)poolResults.set(url.split("/").pop(),{round_id:url.split("/").pop(),round,opponents:page.poolOpponents});
   for(const p of page.pool_results||[])poolResults.set(p.round_id,{...poolResults.get(p.round_id),...p,...(round?{round}: {})});
   if(round){const resultUrl=page.links.find(l=>l.url.includes('/pools/results/')&&l.url.endsWith('/'+url.split('/').pop()))?.url;if(resultUrl){const result=await visit(resultUrl);evidence.push(...result.rows);for(const p of result.pool_results||[])poolResults.set(p.round_id,{...poolResults.get(p.round_id),...p});}}
   await sleep(800);

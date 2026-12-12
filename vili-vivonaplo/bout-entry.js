@@ -1,3 +1,22 @@
+function poolKey(name) {
+ return String(name||'').normalize('NFD').replace(/[\u0300-\u036f]/g,'').trim().toUpperCase().replace(/[\s,]+/g,' ');
+}
+function currentPool(event) {
+ const rounds=event?.source_evidence?.pool_results||[];
+ const pool=rounds.filter(p=>Number(p.round)>0).sort((a,b)=>b.round-a.round)[0];
+ if(!pool?.opponents?.length)return null;
+ const played=new Set((event.bouts||[]).filter(b=>b.stage==='Csoport '+pool.round&&b.my_score!=null&&b.their_score!=null).map(b=>poolKey(b.opponent)));
+ for(const u of event.live_updates||[]){
+  if(u.phase==='pool'&&u.my_score!=null&&u.their_score!=null&&
+    Number(u.current_text?.match(/^(\d+)\. csoportkör/)?.[1]||1)===Number(pool.round))played.add(poolKey(u.opponent));
+ }
+ const names=new Map();
+ for(const name of pool.opponents){
+  const k=poolKey(name);
+  if(k&&!played.has(k)&&!['STERMENSZKY VILMOS','VILMOS STERMENSZKY'].includes(k))names.set(k,name);
+ }
+ return {round:Number(pool.round),names};
+}
 function setupBoutEntry({api, getEvents, getRole, reload}) {
  const el = id => document.getElementById(id);
  const dialog = el('boutEntry'), form = el('boutForm'), setup = el('boutSetup');
@@ -26,9 +45,34 @@ function setupBoutEntry({api, getEvents, getRole, reload}) {
   persist();
  }
  function option(value, label) { return new Option(label, value); }
+ function poolForEntry(){
+  return stage.value==='pool'?currentPool(getEvents().find(e=>e.id===eventId)):null;
+ }
+ function pendingItems(){
+  const pool=poolForEntry(),items=queue();
+  const inStage=item=>(item.phase||'pool')===stage.value;
+  if(!pool)return items.filter(item=>inStage(item)&&!item.result&&!item.automatic);
+  const pending=[];
+  for(const [key,name] of pool.names){
+   const matches=items.filter(item=>inStage(item)&&(item.round||1)===pool.round&&poolKey(item.name)===key);
+   if(matches.some(item=>item.result))continue;
+   let item=matches[0];
+   if(!item){
+    item={id:crypto.randomUUID(),name,phase:'pool',round:pool.round,automatic:true};
+    items.push(item);
+   }
+   pending.push(item);
+  }
+  persist();
+  return pending;
+ }
  function draw() {
   const items = queue();
-  const pending = items.filter(item => !item.result);
+  const pending = pendingItems();
+  const pool=poolForEntry();
+  setup.hidden=!!pool;
+  el('poolHint').textContent=pool?(pool.round+'. csoportkör · '+(pending.length?'Válaszd ki, kivel vív most Vili. A listán csak a hátralévő ellenfelek szerepelnek.':'Nincs több hátralévő csoportasszó.')):stage.value==='pool'?'A csoportbeosztás még nem érkezett meg. Csak Vili csoporttársait írd be.':'';
+  el('boutSwitchHint').hidden=!!pool;
   if (!pending.some(item => item.id === activeId)) activeId = pending[0]?.id;
   select.replaceChildren(...pending.map(item => option(item.id, `${items.indexOf(item) + 1}. ${item.name}`)));
   if (activeId) select.value = activeId;
@@ -40,7 +84,7 @@ function setupBoutEntry({api, getEvents, getRole, reload}) {
    row.textContent = `${item.name} · ${item.result}`;
    return row;
   }));
-  el('boutHeading').textContent = pending.length ? 'Következő ellenfél' : 'Ellenfelek megadása';
+  el('boutHeading').textContent = pool?'Vili csoportja':pending.length ? 'Következő ellenfél' : 'Ellenfelek megadása';
   el('boutQueueHint').hidden = !!pending.length;
   el('boutQueueHint').textContent = saved.length ? 'Minden megadott asszó mentve. Ha lesz még ellenfél, add hozzá itt.' :
    'Írd be az ellenfeleket, soronként egy nevet. Egyetlen nevet is megadhatsz.';
@@ -50,6 +94,7 @@ function setupBoutEntry({api, getEvents, getRole, reload}) {
  function open(id) {
   if (getRole() !== 'admin' || dialog.open || !getEvents().length) return;
   const events = getEvents();
+  stage.value='pool';
   eventId = id || eventId || events[0].id;
   if (!events.some(event => event.id === eventId)) eventId = events[0].id;
   eventSelect.replaceChildren(...events.map(event => option(event.id, `${event.name} · ${event.date}`)));
@@ -65,7 +110,9 @@ function setupBoutEntry({api, getEvents, getRole, reload}) {
  }
  el('closeBoutEntry').onclick = () => { if (!saving) dialog.close(); };
  dialog.addEventListener('cancel', event => { if (saving) event.preventDefault(); });
+ stage.onchange=()=>{activeId=undefined;opponent.value='';notice.textContent='';clearPoints();draw()};
  eventSelect.onchange = () => {
+  stage.value='pool';
   eventId = eventSelect.value;
   activeId = undefined;
   opponent.value = '';
@@ -82,6 +129,7 @@ function setupBoutEntry({api, getEvents, getRole, reload}) {
  };
  el('boutAddForm').onsubmit = event => {
   event.preventDefault();
+  if(poolForEntry())return;
   const names = opponent.value.split(/\r?\n/).map(name => name.trim()).filter(Boolean);
   if (!names.length || names.some(name => name.length > 180)) {
    notice.textContent = 'Adj meg legalább egy, legfeljebb 180 karakteres nevet.';
@@ -91,7 +139,7 @@ function setupBoutEntry({api, getEvents, getRole, reload}) {
    notice.textContent = 'Egy versenyhez ezen az eszközön legfeljebb 100 asszót adhatsz meg.';
    return;
   }
-  queue().push(...names.map(name => ({id:crypto.randomUUID(),name})));
+  queue().push(...names.map(name => ({id:crypto.randomUUID(),name,phase:stage.value})));
   persist();
   opponent.value = '';
   notice.textContent = '';
@@ -100,9 +148,9 @@ function setupBoutEntry({api, getEvents, getRole, reload}) {
  };
  form.onsubmit = async event => {
   event.preventDefault();
-  const item = queue().find(item => !item.result && item.id === activeId);
+  const item = pendingItems().find(item => !item.result && item.id === activeId);
   if (!item || saving || getRole() !== 'admin') return;
-  const next = queue().find(other => !other.result && other.id !== item.id);
+  const next = poolForEntry()?null:pendingItems().find(other => !other.result && other.id !== item.id);
   const myScore = mine.valueAsNumber, theirScore = theirs.valueAsNumber;
   if (![myScore, theirScore].every(value => Number.isInteger(value) && value >= 0 && value <= 99)) {
    notice.textContent = 'Mindkét pontszámhoz adj meg 0 és 99 közötti egész számot.';
@@ -116,7 +164,7 @@ function setupBoutEntry({api, getEvents, getRole, reload}) {
    const saved = await api('live-update','POST',{
     event_id:eventId,update_id:item.id,phase:stage.value,opponent:item.name,
     my_score:myScore,their_score:theirScore,
-    current_text:`Befejezett asszó: Vili ${myScore} : ${theirScore} ${item.name}.`,
+    current_text:(poolForEntry()?poolForEntry().round+". csoportkör · ":"")+`Befejezett asszó: Vili ${myScore} : ${theirScore} ${item.name}.`,
     next_text:next ? `A megadott sorrendben a következő ellenfél: ${next.name}.` : '',
    });
    if (!saved.ok || saved.id !== item.id) throw Error('A mentés visszaigazolása hiányzik.');
@@ -139,6 +187,11 @@ function setupBoutEntry({api, getEvents, getRole, reload}) {
   open,
   sync() {
    if (getRole() !== 'admin' && dialog.open) dialog.close();
+   if(dialog.open&&!saving&&stage.value==='pool'&&poolForEntry()){
+    const last=activeId;
+    reconcile();draw();
+    if(last!==activeId)clearPoints();
+   }
   },
  };
 }

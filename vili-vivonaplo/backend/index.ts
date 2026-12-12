@@ -179,7 +179,7 @@ function isFTL(v:unknown){try{const u=new URL(String(v));return u.protocol==="ht
 function cleanEvidence(value:any){
  const rows=Array.isArray(value?.rows)?value.rows.slice(0,80).map((r:any)=>safeStr(r,220)):[];
  const title=safeStr(value?.title,180);
- const pool_results=Array.isArray(value?.pool_results)?value.pool_results.slice(0,12).map((p:any)=>({round:num(p.round),round_id:safeStr(p.round_id,40),pool_rank:num(p.pool_rank),pool_size:num(p.pool_size),overall_rank:num(p.overall_rank),overall_size:num(p.overall_size),wins:num(p.wins),touches_scored:num(p.touches_scored),touches_received:num(p.touches_received),provisional:p.provisional===true})):[];
+ const pool_results=Array.isArray(value?.pool_results)?value.pool_results.slice(0,12).map((p:any)=>({round:num(p.round),round_id:safeStr(p.round_id,40),opponents:Array.isArray(p.opponents)?p.opponents.slice(0,30).map((name:any)=>safeStr(name,130)).filter(Boolean):[],pool_rank:num(p.pool_rank),pool_size:num(p.pool_size),overall_rank:num(p.overall_rank),overall_size:num(p.overall_size),wins:num(p.wins),touches_scored:num(p.touches_scored),touches_received:num(p.touches_received),provisional:p.provisional===true})):[];
  return {title,rows,pool_results,source:"Fencing Time Live",observed_at:new Date().toISOString()};
 }
 function isFTLSchedule(v:unknown){return isFTL(v)&&/^\/tournaments\/eventSchedule\/[a-f0-9]{32}\/?$/i.test(new URL(String(v)).pathname)}
