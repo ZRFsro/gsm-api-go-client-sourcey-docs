@@ -12,17 +12,25 @@ A beágyazott parancs a gyűjtő tömörített másolatát tartalmazza. A progra
 
 A külön NAS-profilban használd a saját Google-fiókodat. Lejáratkor a gyűjtő egyszer megpróbálja az FTL saját Google gombját a munkalapján, ha az egyértelműen azonosítható. A szolgáltató jóváhagyását, fiókválasztását vagy jelszókérését csak a tulajdonos végezheti el a saját belépési lapján. A gyűjtő nem másol sütiket. A próbálkozást a /state/google-attempt jelzi újraindítás után is. Ezt csak igazoltan elérhető védett versenyoldal után törli. A visszakapcsolás kikapcsolható az FTL_GOOGLE_RECONNECT=0 beállítással. Az önellenőrzés nem indít belépést.
 
+## Takarékos futás (nas_eco_v1)
+
+A helyi időzóna Europe/Bratislava. 22:00 és 06:00 között a már megkezdett ciklus befejezése után nincs ütemezett hálózati munka. A gyűjtő a saját lapját üresre váltja, a böngésző és a profil megmarad. A böngésző így is foglal memóriát.
+
+Nappal a gyűjtő tízpercenként lekéri a napló időpontjait, hogy az újonnan felvett eseményeket is észrevegye. A követett, még nyitott FTL-versenyeknél az utolsó 24 órában tízpercenként, a verseny napján percenként frissít. Hiányzó kezdés esetén az előző nap reggelétől figyel. Az egyéb eseményeket és az új tornákat két napi körben ellenőrzi, újraindításkor a kimaradt aktuális kört pótolja. A keresés több rövid részben futhat. A belépési hiba utáni helyreállítást nappal külön is ellenőrzi. Az időközök célértékek, a lassú lekérések nem indulnak egymásra.
+
+A Compose mintában a böngésző 0,75 CPU-t és 768 MiB memóriát, a gyűjtő 0,25 CPU-t és 192 MiB memóriát használhat legfeljebb. Ezek kezdeti korlátok, nem mért fogyasztási adatok. Meglévő projektnél mindkét konténer beállításait külön frissíteni kell. Ellenőrizd az újraindításokat és a tényleges fogyasztást a Container Managerben.
+
 ## Működés
 
 - A NAS-on külön Chromium-profil őrzi a Fencing Time Live-belépést.
 - A gyűjtő a böngésző külön lapján dolgozik; a belépési lapot nem kezeli.
 - A folyamatban lévő, ütemezett versenyeket körülbelül percenként ellenőrzi.
 - Ha a naplóban csak a teljes Fencing Time Live-program szerepel, a gyűjtő a programból keresi ki a versenyszámot, ellenőrzi Vili nevét a névsorban, és a megtalált versenyszámot a meglévő bejegyzéshez köti. A keresést a következő futáskor megismétli, amíg nincs egyértelmű találat.
-- A már végleges eredményt óránként ellenőrzi újra. A fogadó jelenleg az
+- A már végleges eredményeket a két napi kereséskor ellenőrzi újra. A fogadó jelenleg az
   elmúlt 3 nap és a következő 21 nap rögzített versenyeit adja vissza.
 - Az új versenyeket a FTL utolsó 10 napos és következő 7 napos listáján keresi,
   alapértelmezésben Magyarországon, Szlovákiában és Csehországban (`HUN,SVK,CZE`).
-  A keresés tízpercenként indul újra, Somorjával az első helyen, versenyenként legfeljebb
+  A keresés 06:00 és 18:00 órakor indul, Somorjával az első helyen, versenyenként legfeljebb
   30 versenyszámmal, rövid részletekben, hogy az élő követést ne tartsa fel.
 - Csak a teljes `STERMENSZKY Vilmos` név pontos egyezése után hoz létre
   versenyt vagy ír be eredményt. A program helyezést, létszámot, csoportasszókat

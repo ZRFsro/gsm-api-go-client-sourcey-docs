@@ -9,21 +9,28 @@
 <p>Az alábbi gomb a gyűjtő új indítási parancsát másolja. A frissítéshez nem kell ide jelszót vagy beállításokat beillesztened.</p>
 <ol>
 <li>A Synology Container Managerben nyisd meg a Vívónapló meglévő projektjét. Mentsd el biztonságos helyre a jelenlegi YAML-t, hogy vissza lehessen állítani.</li>
-<li>Ha a <code>collector</code> szolgáltatás a <code>./collector.mjs</code> fájlt csatolja, cseréld a fájlt <a href="./collector.mjs" download>az új gyűjtőre</a>, majd hozd létre újra a gyűjtő konténerét. Ebben az esetben hagyd ki a következő lépést.</li>
+<li>Mindkét szolgáltatásnál az <code>image:</code> sor alá, azzal azonos behúzással tedd az alábbi két sort. Ha már van ilyen beállítás, az értékét módosítsd. A meglévő szigorúbb korlátot tartsd meg.
+<p><b>browser</b></p><pre>    cpus: "0.75"
+    mem_limit: 768m</pre>
+<p><b>collector</b></p><pre>    cpus: "0.25"
+    mem_limit: 192m</pre></li>
+<li>Ha a <code>collector</code> szolgáltatás a <code>./collector.mjs</code> fájlt csatolja, cseréld a fájlt <a href="./collector.mjs" download>az új gyűjtőre</a>, majd mentsd és építsd újra a projektet mindkét szolgáltatással. Ebben az esetben hagyd ki a következő lépést.</li>
 <li>Beágyazott program esetén a <code>collector</code> szolgáltatásban jelöld ki a <code>command:</code> teljes blokkját a sor elejétől, a behúzott régi parancsokkal együtt. Cseréld az alábbi gombbal másolt szövegre. A <code>command:</code> a <code>collector</code> alatti <code>environment:</code> sorral egy szintre kerüljön. Mentsd a projektet és építsd újra.</li>
 </ol>
 <button disabled>Új parancs másolása</button><p role="status">A gyűjtő betöltése…</p>
 <textarea hidden readonly aria-label="Új command blokk"></textarea>
 <aside>Őrizd meg a böngésző profilját, mindkét kötetet és a meglévő kapcsolódási adatokat. A projektet ne töröld. Ha eltér a beállítások szerkezete, hagyd érintetlenül.</aside>
 <h2>Belépés és ellenőrzés</h2>
-<p>A NAS böngészőjében a 7901-es porton lépj be a szokásos Google-fiókkal. Ha elérhető, jelöld be a <b>Remember me</b> opciót. Az adatgyűjtő naplójában a <code>session_recovery_v1</code> az új változatot jelzi. Az <code>imported</code> sikeres versenybeolvasást igazol. A <code>waiting</code> önmagában még nem igazolja a belépést.</p>
+<p>Ha a napló új belépést kér, a NAS böngészőjében a 7901-es porton lépj be a szokásos Google-fiókkal. Ha elérhető, jelöld be a <b>Remember me</b> opciót. Az adatgyűjtő naplójában a <code>nas_eco_v1</code> az új változatot jelzi. Az <code>imported</code> sikeres versenybeolvasást igazol. A <code>waiting</code> önmagában még nem igazolja a belépést.</p>
+<p>A Container Managerben ellenőrizd mindkét konténer memória- és processzorkorlátját, valamint az újraindítások számát. Ha memóriahiány miatt újraindul a böngésző, állítsd vissza a mentett beállításokat a kötetek törlése nélkül.</p>
+<p>Az időzítés pozsonyi idő szerint működik. A naplóban a <code>sleeping</code> éjszakai pihenőt, a <code>live</code> percenkénti, a <code>pre</code> tízpercenkénti ellenőrzést jelent. Nappal az <code>idle</code> állapotban a teljes keresés 6 és 18 órakor indul.</p>
 </main>
 <script type="module">
 const btn=document.querySelector('button'),msg=document.querySelector('[role]'),area=document.querySelector('textarea');
 try{
  const res=await fetch('./collector.mjs',{cache:'no-store'});
  const source=await res.text();
- if(!res.ok||!source.startsWith('import {')||!source.includes('session_recovery_v1'))throw Error();
+ if(!res.ok||!source.startsWith('import {')||!source.includes('nas_eco_v1'))throw Error();
  const data=await new Response(new Blob([source]).stream().pipeThrough(new CompressionStream('gzip'))).arrayBuffer();
  const encoded=btoa(String.fromCharCode(...new Uint8Array(data)));
  const script="process.env.VILI_RUN='1';const fs=require('node:fs');fs.writeFileSync('/tmp/vili-session.mjs',require('node:zlib').gunzipSync(Buffer.from('"+encoded+"','base64')));import('file:///tmp/vili-session.mjs')";

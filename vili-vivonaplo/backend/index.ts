@@ -219,7 +219,7 @@ async function collectorAction(req:Request,action:string){
    const now=new Date();
    const start=new Date(now.getTime()-3*86400000).toISOString().slice(0,10);
    const end=new Date(now.getTime()+21*86400000).toISOString().slice(0,10);
-   const {data,error}=await sb.from("events").select("id,name,date,city,category,source_url,source_status,tournament_schedule:source_evidence->>ftl_tournament_schedule").gte("date",start).lte("date",end).order("date");
+   const {data,error}=await sb.from("events").select("id,name,date,city,category,source_url,source_status,start_hint:source_evidence->>schedule,tournament_schedule:source_evidence->>ftl_tournament_schedule").gte("date",start).lte("date",end).order("date");
    if(error)throw error;
    const events=(data||[]).filter((e:any)=>isFTL(e.source_url)&&!isFTLSchedule(e.source_url));
    const pending_events=(data||[]).map((e:any)=>isFTLSchedule(e.source_url)?{...e,tournament_schedule:e.source_url}:e).filter((e:any)=>isFTLSchedule(e.tournament_schedule)&&(!isFTL(e.source_url)||isFTLSchedule(e.source_url)));

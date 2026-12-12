@@ -1,5 +1,7 @@
 services:
   browser:
+    cpus: "0.75"
+    mem_limit: 768m
     image: lscr.io/linuxserver/chromium:latest
     environment:
       PUID: '${NAS_PUID:-1000}'
@@ -15,6 +17,8 @@ services:
     shm_size: 512mb
     restart: unless-stopped
   collector:
+    cpus: "0.25"
+    mem_limit: 192m
     image: node:24-alpine
     depends_on:
       - browser

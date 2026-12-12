@@ -215,7 +215,7 @@ export async function collect(event,load=visit,send=api,report=log){
 let lastDiscovery=0,discoveryState=null;
 async function discover(){
  if(!discoveryState){
- if(Date.now()-lastDiscovery<600000)return;
+ if(TEST&&Date.now()-lastDiscovery<600000)return;
  const home=await visit('https://www.fencingtimelive.com/');if(home.login)throw new LoginRequired();
  const c=await browser(),countries=(process.env.DISCOVERY_COUNTRIES||'HUN,SVK,CZE').split(',');let candidates=[];
  for(const filter of ['Last 10 days','Next 7 days']){
@@ -295,14 +295,107 @@ export async function runCycle(schedule,load,importEvent,search,send,report,rese
   return 'login_required';
  }
 }
+const minute=60000;
+const clock=new Intl.DateTimeFormat('sv-SE',{timeZone:'Europe/Bratislava',year:'numeric',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',hourCycle:'h23'});
+function localTime(ms){
+ const p=Object.fromEntries(clock.formatToParts(ms).map(x=>[x.type,x.value]));
+ return {date:p.year+'-'+p.month+'-'+p.day,hour:Number(p.hour),minute:Number(p.minute)};
+}
+export function sleepUntilMorning(ms){
+ const {hour}=localTime(ms);
+ if(hour>=6&&hour<22)return 0;
+ // Advance in UTC minutes so both clock changes wake up at local 06:00.
+ let wake=ms-ms%minute+minute;
+ while(localTime(wake).hour!==6)wake+=minute;
+ return wake-ms;
+}
+export function planCycle(schedule,ms,lastSlot,lastChecks=new Map()){
+ const {date,hour}=localTime(ms);
+ const tomorrow=new Date(Date.parse(date+'T12:00Z')+86400000).toISOString().slice(0,10);
+ const slot=date+(hour>=18?'-pm':'-am');
+ const routine=slot!==lastSlot;
+ let mode='idle';
+ const active=new Set();
+ const due=e=>{
+  active.add(e.id);
+  if(e.source_status==='complete')return routine;
+  if(e.source_status==='login_required'&&e.date!==date&&ms-(lastChecks.get(e.id)??0)>=10*minute)return true;
+  if(e.date===date){mode='live';return true}
+  if(e.date===tomorrow){
+   const start=String(e.start_hint||'').match(/\b([01]?\d|2[0-3]):([0-5]\d)\b/);
+   // No reliable start time: cover the whole preceding day.
+   let near=true;
+   if(start){
+    const boundary=localTime(ms+86400000);
+    near=boundary.date>tomorrow||(boundary.date===tomorrow&&boundary.hour*60+boundary.minute>=Number(start[1])*60+Number(start[2]));
+   }
+   if(near){
+    if(mode!=='live')mode='pre';
+    return ms-(lastChecks.get(e.id)??0)>=10*minute;
+   }
+  }
+  return routine;
+ };
+ const events=schedule.events.filter(due),pending_events=(schedule.pending_events||[]).filter(due);
+ for(const id of lastChecks.keys())if(!active.has(id))lastChecks.delete(id);
+ return {events,pending_events,mode,slot,routine};
+}
+async function park(){
+ if(!client)return;
+ try{await client.call('Page.navigate',{url:'about:blank'})}catch{}
+ client.close();client=null;
+}
+const slotFile='/state/last-discovery-slot';
 async function main(){
- if(!API||!TOKEN)throw Error('Missing collector configuration');mkdirSync('/state',{recursive:true});log('starting',{version:'session_recovery_v1'});
- while(true){const started=Date.now();try{
-  const schedule=await api('schedule');
-  const status=await runCycle(schedule,visit,collect,discover,api,log,()=>{client?.close();client=null});
-  log(status,{events:schedule.events.length,next_check_seconds:60});
- }catch(err){log('error',{message:err.message});client?.close();client=null;}
- await sleep(Math.max(1000,60000-(Date.now()-started)));
+ if(!API||!TOKEN)throw Error('Missing collector configuration');
+ mkdirSync('/state',{recursive:true});log('starting',{version:'nas_eco_v1'});
+ let lastSlot=existsSync(slotFile)?readFileSync(slotFile,'utf8').trim():'';
+ const lastChecks=new Map();
+ let retryAt=0,previousMode='',checkedSlot=lastSlot;
+ while(true){
+  const started=Date.now(),night=sleepUntilMorning(started);
+  if(night){
+   discoveryState=null;
+   await park();
+   log('sleeping',{next_check_seconds:Math.ceil(night/1000)});
+   await sleep(Math.max(1000,started+night-Date.now()));
+   previousMode='sleeping';continue;
+  }
+  let interval=10*minute;
+  try{
+   const schedule=await api('schedule');
+   const plan=planCycle(schedule,started,checkedSlot,lastChecks);
+   const live=plan.mode==='live';
+   if(live)interval=minute;
+   // Sweep unrelated tournaments only twice daily. Continue a sweep in bounded slices.
+   const searchDue=plan.slot!==lastSlot&&started>=retryAt;
+   const targets=[...plan.events,...plan.pending_events];
+   const reset=()=>{client?.close();client=null};
+   let status='waiting';
+   if(targets.length||searchDue){
+    status=await runCycle(plan,visit,collect,searchDue?discover:async()=>{},api,log,reset);
+    checkedSlot=plan.slot;
+    for(const e of targets)lastChecks.set(e.id,started);
+    if(searchDue&&status!=='login_required'&&!discoveryState&&lastDiscovery>=started){
+     lastSlot=plan.slot;
+     writeFileSync(slotFile,lastSlot);
+    }
+    if(status==='login_required')retryAt=started+10*minute;
+   }
+   if(discoveryState)interval=minute;
+   if(!live&&!discoveryState)await park();
+   if(previousMode!==plan.mode||targets.length||searchDue)
+    log(status,{mode:plan.mode,events:targets.length,next_check_seconds:interval/1000});
+   previousMode=plan.mode;
+  }catch(err){
+   log('error',{message:err.message});client?.close();client=null;
+   discoveryState=null;retryAt=started+10*minute;
+  }
+  const now=Date.now();
+  if(sleepUntilMorning(now))continue;
+  const time=localTime(now);
+  const boundary=now-now%minute+((time.hour<18?18:22)*60-time.hour*60-time.minute)*minute;
+  await sleep(Math.max(1000,Math.min(started+interval,boundary)-now));
  }
 }
 async function selfTest(){mkdirSync('/state',{recursive:true});log('test_started',{initial_events:0});try{for(let i=0;i<150;i++){await discover();if(!discoveryState&&lastDiscovery)break;}if(discoveryState)throw Error('Discovery test did not finish');for(const e of testEvents)await collect(e);writeFileSync('/state/discovery-test.json',JSON.stringify({finished_at:new Date().toISOString(),initial_events:0,production_writes:0,updates:testUpdates,events:testEvents},null,2));log('test_complete',{events:testEvents.length,updates:testUpdates});}finally{if(client){await client.call('Page.close').catch(()=>{});client.close()}}}

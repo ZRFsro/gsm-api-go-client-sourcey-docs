@@ -1264,12 +1264,18 @@ function updateSourceNotice() {
  const recent=events.filter(e=>e.source_checked_at&&['updated','complete','no_results','login_required'].includes(e.source_status))
   .sort((a,b)=>Date.parse(b.source_checked_at)-Date.parse(a.source_checked_at));
  const latest=recent[0];
+ const localClock=new Intl.DateTimeFormat('sv-SE',{timeZone:'Europe/Bratislava',hour:'2-digit',minute:'2-digit',hourCycle:'h23'}).format(new Date());
+ const night=localClock>='22:00'||localClock<'06:00';
+ const waking=localClock>='06:00'&&localClock<'06:15';
  const stale=!lastSeen||Date.now()-lastSeen>45*60000;
  const needsLogin=latest?latest.source_status==='login_required':events.some(e=>e.source_status==='login_required'&&!raceIsFinished(e));
- let text=stale?'A NAS gyűjtője nem jelentkezett az elmúlt 45 percben. Ellenőrizd a két konténert.':
+ let text=night?'Éjszakai pihenőidő. A takarékos gyűjtő reggel 6-kor folytatja az ellenőrzést.':
+  waking&&stale?'A reggeli első ellenőrzésre várunk.':
+  stale?'A NAS gyűjtője nem jelentkezett az elmúlt 45 percben. Ellenőrizd a két konténert.':
   needsLogin?loginHelp:'A NAS adatgyűjtője elérhető.';
  if(lastSeen)text+=' Utolsó kapcsolat a NAS-sal: '+new Date(lastSeen).toLocaleString('hu-HU',{timeZone:'Europe/Bratislava'})+'.';
- if(stale||needsLogin)panel.open=true;
+ if((night||waking&&stale)&&needsLogin)text+=' '+loginHelp;
+ if(stale&&!night&&!waking||needsLogin)panel.open=true;
  $('sourceText').textContent=text;
 }
 

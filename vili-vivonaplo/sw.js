@@ -1,4 +1,4 @@
-const CACHE = 'vili-shell-v37';
+const CACHE = 'vili-shell-v38';
 const BASE = new URL('./', self.location);
 const ASSETS = ['./index.html', './manifest.webmanifest', './icon-192.png', './icon-512.png', './fencing-hero.webp', './update.js?v=10', './bout-entry.js?v=3'];
 const assetURLs = new Set(ASSETS.map(asset => new URL(asset, BASE).href));
