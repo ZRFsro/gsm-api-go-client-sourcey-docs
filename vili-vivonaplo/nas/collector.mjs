@@ -124,7 +124,7 @@ async function collect(event){
  const first=await visit(event.source_url);if(first.login){await api('update',{event_id:event.id,source_url:event.source_url,status:'login_required'});return 'login_required'}
  const eventId=new URL(event.source_url).pathname.split('/').find(x=>/^[A-F0-9]{32}$/i.test(x));
  const urls=[...new Set(first.links.map(l=>l.url).filter(u=>isFTL(u)&&u.includes(eventId)&&/\/(events\/results|pools\/scores|tableaus\/scores)\//.test(u)))];
- let confirmed=first.confirmed,rank=null,field_size=null,bouts=[],evidence=[],pool=0;const poolResults=new Map();
+ let confirmed=first.confirmed,rank=null,field_size=null,bouts=[],evidence=[...(first.rows||[])],pool=0;const poolResults=new Map();
  for(const url of urls){const page=url===event.source_url?first:await visit(url);if(page.login)throw Error('FTL login expired during import');confirmed ||= page.confirmed;evidence.push(...page.rows);if(page.rank!==null){rank=page.rank;field_size=page.field_size}
   const round=url.includes('/pools/scores/')?++pool:0;bouts.push(...page.bouts.map(b=>({...b,stage:round?'Csoport '+round:b.stage})));
   for(const p of page.pool_results||[])poolResults.set(p.round_id,{...poolResults.get(p.round_id),...p,...(round?{round}: {})});
@@ -140,7 +140,7 @@ async function collect(event){
 let lastDiscovery=0,discoveryState=null;
 async function discover(){
  if(!discoveryState){
- if(Date.now()-lastDiscovery<3600000)return;
+ if(Date.now()-lastDiscovery<600000)return;
  const home=await visit('https://www.fencingtimelive.com/');if(home.login)return;
  const c=await browser(),countries=(process.env.DISCOVERY_COUNTRIES||'HUN,SVK,CZE').split(',');let candidates=[];
  for(const filter of ['Last 10 days','Next 7 days']){
@@ -149,7 +149,7 @@ async function discover(){
   if(!page.loaded)throw Error('Tournament list did not finish loading');
   if(TEST)log('discovery_filter',{filter,rows:page.tournaments.length,sample:page.tournaments.slice(0,2)});candidates.push(...page.tournaments);
  }
- const tournaments=[...new Map(candidates.filter(t=>countries.some(country=>t.location.endsWith(country))).map(t=>[t.id,t])).values()].slice(0,20);
+ const tournaments=[...new Map(candidates.filter(t=>countries.some(country=>t.location.endsWith(country))).map(t=>[t.id,t])).values()].sort((a,b)=>Number(/Šamorín|Samorin|Somorja/i.test(b.location))-Number(/Šamorín|Samorin|Somorja/i.test(a.location)));
  discoveryState={tournaments,events:[],total:tournaments.length,countries};
  }
  const deadline=Date.now()+15000;
@@ -171,7 +171,7 @@ async function discover(){
    const dateText=page.header.match(/(?:Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday),\s+([A-Za-z]+ \d{1,2}, \d{4})/);if(!dateText)continue;
    const dt=new Date(dateText[1]+' 12:00:00 UTC');if(!Number.isFinite(dt.getTime()))continue;
    const date=dt.toISOString().slice(0,10),age=(Date.now()-dt.getTime())/86400000;if(age>3||age< -21)continue;
-   await api('discover',{name:page.title.slice(0,160),date,city:tournament.location,source_url:url,fencer_confirmed:true,evidence:{title:page.title,rows:page.rows}});log('discovered',{name:page.title});
+   await api('discover',{name:page.title.slice(0,160),tournament_name:tournament.name.slice(0,100),date,city:tournament.location,source_url:url,fencer_confirmed:true,evidence:{title:page.title,rows:page.rows}});log('discovered',{name:page.title});
  }
 }
 const completedChecks=new Map();

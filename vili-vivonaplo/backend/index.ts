@@ -188,8 +188,8 @@ function isSamorinMiniFoilCup(title:string, city:string){
  const competition=normalize(title);
  const location=normalize(city+" "+title);
  return /\b(samorin|somorja)\b/.test(location)
-  && /\b(slovensky\s+pohar|slovak(?:ian)?\s+cup|szlovak\s+kupa)\b/.test(competition)
-  && /\b(u[ -]?11|mini[ -]?(?:ziaci|zaci))\b/.test(competition)
+  && /\b(sp|slovensky\s+pohar|slovak(?:ian)?\s+cup|szlovak\s+kupa)\b/.test(competition)
+  && /\b(u[ -]?11|mini[ -]?(?:ziaci|zaci|ziakov|ziak))\b/.test(competition)
   && /\b(foil|fleuret|fleret|tor|floret)\b/.test(competition)
   && !/\b(girls?|women|female|lany|noi|ziacky|zacky|miniziacky|minizacky)\b/.test(competition);
 }
@@ -202,7 +202,7 @@ async function collectorAction(req:Request,action:string){
    const {data,error}=await sb.from("events").select("id,name,date,city,category,source_url,source_status,tournament_schedule:source_evidence->>ftl_tournament_schedule").gte("date",start).lte("date",end).order("date");
    if(error)throw error;
    const events=(data||[]).filter((e:any)=>isFTL(e.source_url)&&!isFTLSchedule(e.source_url));
-   const pending_events=(data||[]).filter((e:any)=>isFTLSchedule(e.tournament_schedule)&&(!isFTL(e.source_url)||isFTLSchedule(e.source_url)));
+   const pending_events=(data||[]).map((e:any)=>isFTLSchedule(e.source_url)?{...e,tournament_schedule:e.source_url}:e).filter((e:any)=>isFTLSchedule(e.tournament_schedule)&&(!isFTL(e.source_url)||isFTLSchedule(e.source_url)));
    return json({events,pending_events,server_time:now.toISOString()});
  }
  if(action==="collector-discover"){
@@ -215,13 +215,14 @@ async function collectorAction(req:Request,action:string){
        return err("Hiányzó igazolt versenyadat",400);
       const {data:event,error:findError}=await sb.from("events").select("source_url,source_evidence").eq("id",body.event_id).maybeSingle();
       if(findError)throw findError;
-      if(!event||event.source_evidence?.ftl_tournament_schedule!==body.tournament_schedule)return err("A programhivatkozás nem egyezik",409);
+      if(!event||(isFTLSchedule(event.source_url)?event.source_url:event.source_evidence?.ftl_tournament_schedule)!==body.tournament_schedule)return err("A programhivatkozás nem egyezik",409);
       if(event.source_url===url)return json({ok:true,id:body.event_id,existing:true});
       if(isFTL(event.source_url)&&!isFTLSchedule(event.source_url))return err("A versenyszám már hozzá van rendelve",409);
       const duplicate=await sb.from("events").select("id").eq("source_url",url).neq("id",body.event_id).limit(1);
       if(duplicate.error)throw duplicate.error;
       if(duplicate.data?.length)return err("A versenyszám már szerepel a naplóban",409);
-      let update=sb.from("events").update({source_url:url}).eq("id",body.event_id).eq("source_evidence->>ftl_tournament_schedule",body.tournament_schedule);
+      let update=sb.from("events").update({source_url:url}).eq("id",body.event_id);
+      if(!isFTLSchedule(event.source_url))update=update.eq("source_evidence->>ftl_tournament_schedule",body.tournament_schedule);
       update=event.source_url===null?update.is("source_url",null):update.eq("source_url",event.source_url);
       const {data,error}=await update.select("id").maybeSingle();
       if(error)throw error;
@@ -236,7 +237,7 @@ async function collectorAction(req:Request,action:string){
    const title=safeStr(body.name,160).trim();
    const city=safeStr(body.city,180);
    const category=safeStr(body.category,100).trim();
-   if(/^\/events\/competitors\/[a-f0-9]{32}$/i.test(new URL(url).pathname)&&isSamorinMiniFoilCup(title+" "+category,city)){
+   if(/^\/events\/competitors\/[a-f0-9]{32}$/i.test(new URL(url).pathname)&&isSamorinMiniFoilCup(title+" "+category+" "+safeStr(body.tournament_name,100),city)){
       const {data:planned,error:planError}=await sb.from("events").select("id,source_url").eq("date",body.date).eq("source_evidence->>ftl_discovery","sk-cup-samorin-u11").maybeSingle();
       if(planError)throw planError;
       if(planned){

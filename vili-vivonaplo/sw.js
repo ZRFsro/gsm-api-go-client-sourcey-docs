@@ -1,4 +1,4 @@
-const CACHE = 'vili-shell-v33';
+const CACHE = 'vili-shell-v34';
 const BASE = new URL('./', self.location);
 const ASSETS = ['./index.html', './manifest.webmanifest', './icon-192.png', './icon-512.png', './fencing-hero.webp', './update.js?v=10', './bout-entry.js?v=2'];
 const assetURLs = new Set(ASSETS.map(asset => new URL(asset, BASE).href));
@@ -40,7 +40,7 @@ self.addEventListener('fetch', event => {
 self.addEventListener('push',event=>{
  let data={title:'Vili vívónaplója',body:'Új versenyinformáció érkezett.',url:'https://zrfsro.github.io/gsm-api-go-client-sourcey-docs/vili-vivonaplo/'};
  try{const incoming=event.data?.json();if(incoming&&typeof incoming==='object')data={...data,...incoming}}catch{}
- const options={body:String(data.body||''),icon:'./icon-192.png',badge:'./icon-192.png',tag:'vili-opava-new-results',renotify:true,
+ const options={body:String(data.body||''),icon:'./icon-192.png',badge:'./icon-192.png',tag:String(data.tag||'vili-results'),renotify:true,
   data:{url:String(data.url||'https://zrfsro.github.io/gsm-api-go-client-sourcey-docs/vili-vivonaplo/')}};
  event.waitUntil(self.registration.showNotification(String(data.title||'Vili vívónaplója'),options));
 });

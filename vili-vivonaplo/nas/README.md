@@ -15,7 +15,7 @@ bejegyzéssel kell rendelkeznie az `ftl_collector_keys` táblában.
   elmúlt 3 nap és a következő 21 nap rögzített versenyeit adja vissza.
 - Az új versenyeket a FTL utolsó 10 napos és következő 7 napos listáján keresi,
   alapértelmezésben Magyarországon, Szlovákiában és Csehországban (`HUN,SVK,CZE`).
-  A keresés óránként indul újra, legfeljebb 20 versennyel és versenyenként
+  A keresés tízpercenként indul újra, Somorjával az első helyen, versenyenként legfeljebb
   30 versenyszámmal, rövid részletekben, hogy az élő követést ne tartsa fel.
 - Csak a teljes `STERMENSZKY Vilmos` név pontos egyezése után hoz létre
   versenyt vagy ír be eredményt. A program helyezést, létszámot, csoportasszókat

@@ -1,0 +1,15 @@
+import {readFileSync} from 'node:fs';
+import {stripTypeScriptTypes} from 'node:module';
+import assert from 'node:assert/strict';
+const raw=readFileSync(new URL('../backend/push.ts',import.meta.url),'utf8');
+const {fingerprint,notifiedDescription}=Function(stripTypeScriptTypes(raw.slice(raw.indexOf('function fingerprint'),raw.indexOf('async function dispatch')))+';return {fingerprint,notifiedDescription}')();
+const race={name:'Somorja',date:'2026-12-12',source_evidence:{schedule:'2026-12-12 10:00 CET – U11 fiú tőr'}};
+const t=Date.parse('2026-12-12T09:10:00Z');
+assert.equal(notifiedDescription(null,race,t-21*60000),null);
+assert.match(notifiedDescription(null,race,t).body,/10:00/);
+const prev=fingerprint(race,t);
+assert.equal(notifiedDescription(prev,race,t+120000),null);
+assert.equal(notifiedDescription(null,race,t+21*60000),null);
+race.source_url='https://www.fencingtimelive.com/events/competitors/'+'a'.repeat(32);
+assert.match(notifiedDescription(prev,race,t).body,/nevezési/);
+assert.equal(notifiedDescription(fingerprint(race,t),race,t),null);

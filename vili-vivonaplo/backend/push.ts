@@ -27,18 +27,27 @@ async function getSettings(){
 const allowedEndpoint=(v:string)=>/^https:\/\/[A-Za-z0-9.-]+\/.{1,2000}$/.test(v)&&v.length<=2000;
 const isKey=(s:string)=>/^[A-Za-z0-9_-]{8,256}$/.test(s);
 const APP="https://zrfsro.github.io/gsm-api-go-client-sourcey-docs/vili-vivonaplo/";
-function fingerprint(e:any){
+function fingerprint(e:any,now=Date.now()){
+ const local=new Intl.DateTimeFormat("sv-SE",{timeZone:"Europe/Bratislava",year:"numeric",month:"2-digit",day:"2-digit",hour:"2-digit",minute:"2-digit",hourCycle:"h23"}).format(now);
+ const time=String(e.source_evidence?.schedule||"").match(/\b([01]\d|2[0-3]):[0-5]\d\b/)?.[0];
+ const delta=time?Date.parse(local.replace(" ","T")+":00Z")-Date.parse(e.date+"T"+time+":00Z"):NaN;
+ const start=delta>=-600000&&delta<=1800000&&!e.rank&&!e.bouts?.length?time:null;
+ const entries=/^https:\/\/(?:www\.)?fencingtimelive\.com\/events\/competitors\/[a-f0-9]{32}\/?$/i.test(e.source_url||"");
  const ev=e.source_evidence||{};
- return JSON.stringify({rank:e.rank??null,size:e.field_size??null,wins:e.wins??null,losses:e.losses??null,
+ return JSON.stringify({start,entries,rank:e.rank??null,size:e.field_size??null,wins:e.wins??null,losses:e.losses??null,
   bouts:Array.isArray(e.bouts)?e.bouts:null,pool_results:ev.pool_results||null,post_pool:ev.post_pool||null,
   published:ev.official_results_published===true||ev.official_results_published==="true",
   pdf:ev.geostab_pdf_available===true||ev.geostab_pdf_available==="true",
   status:e.source_status==="external_results_available"||e.source_status==="complete"?"available":"waiting"});
 }
 function notifiedDescription(prev:string|null,current:any,now:number){
- const newState=JSON.parse(fingerprint(current));
+ const newState=JSON.parse(fingerprint(current,now));
  const changes=prev?JSON.parse(prev):null;
  const title=current.name;
+ const alerts=[];
+ if(newState.start&&changes?.start!==newState.start)alerts.push("Kiírt kezdés "+newState.start+".");
+ if(newState.entries&&!changes?.entries&&!newState.rank&&!newState.bouts?.length)alerts.push("Megnyitható a nevezési lista az Élő nézetben.");
+ if(alerts.length)return {title,body:alerts.join(" ")};
  if(!changes){
   const age=now-Date.parse(current.source_updated_at);
   const fresh=age>=0&&age<5*60_000;
@@ -59,19 +68,19 @@ async function dispatch(settings:any){
  const now=new Date();
  const today=now.toLocaleDateString('sv-SE',{timeZone:'Europe/Bratislava'});
  const yesterday=new Date(Date.parse(today+'T00:00:00Z')-86400_000).toISOString().slice(0,10);
- const events=await sb.from("events").select("id,name,date,rank,field_size,wins,losses,bouts,source_status,source_evidence,source_updated_at")
-  .gte("date",yesterday).lte("date",today);
+ const events=await sb.from("events").select("id,name,date,rank,field_size,wins,losses,bouts,source_url,source_status,source_evidence,source_updated_at")
+  .gte("date",yesterday).lte("date",new Date(Date.parse(today)+7*86400000).toISOString().slice(0,10));
  if(events.error)throw events.error;
  const races=events.data||[];
- if(!races.length)return {ok:true,changed:false,push_sent:0};
- const states=await sb.from("vili_push_state").select("event_id,fingerprint,checked_at").in("event_id",races.map(event=>event.id));
+
+ const states=races.length?await sb.from("vili_push_state").select("event_id,fingerprint,checked_at").in("event_id",races.map(event=>event.id)):{data:[],error:null};
  if(states.error)throw states.error;
  const byEvent=new Map((states.data||[]).map(state=>[state.event_id,state]));
  const messages=[];
  let changed=false;
  for(const event of races){
   const previous=byEvent.get(event.id);
-  const latest=fingerprint(event);
+  const latest=fingerprint(event,now.getTime());
   if(previous?.fingerprint===latest)continue;
   const message=notifiedDescription(previous?.fingerprint||null,event,now.getTime());
   const next={event_id:event.id,fingerprint:latest,checked_at:now.toISOString()};
@@ -84,17 +93,33 @@ async function dispatch(settings:any){
   changed=true;
   if(message)messages.push({eventId:event.id,...message});
  }
+ // Claim only recent uploads. Edits and recompression do not create new photos.
+ const since=new Date(Math.max(Date.parse("2026-12-12T09:00:00Z"),now.getTime()-86400000)).toISOString();
+ const photos=await sb.from("photos").update({push_claimed_at:now.toISOString()})
+   .is("push_claimed_at",null).gte("created_at",since).select("id,event_id");
+ if(photos.error)console.error("photo claim failed",photos.error.code);
+ const albums=new Map<string,string[]>();
+ for(const photo of photos.data||[]){
+  const ids=albums.get(photo.event_id)||[];
+  ids.push(photo.id);albums.set(photo.event_id,ids);
+ }
+ for(const [eventId,photoIds] of albums){
+  changed=true;
+  const title=races.find(r=>r.id===eventId)?.name||"Vili vívónaplója";
+  messages.push({eventId,title,photoIds,body:photoIds.length+" új fénykép érkezett a versenyalbumba."});
+ }
  if(!messages.length)return {ok:true,changed,push_sent:0};
  webpush.setVapidDetails("https://zrf.sk",settings.vapid_public,settings.vapid_private);
  const subs=await sb.from("vili_push_subscriptions").select("endpoint,p256dh,auth");
  if(subs.error)throw subs.error;
  let sent=0,failed=0;
  const expired=new Set<string>();
- for(const {eventId,title,body} of messages){
+ for(const {eventId,title,body,photoIds} of messages){
+  const before=sent;
   for(const x of subs.data||[]){
    if(expired.has(x.endpoint))continue;
    try{
-    await webpush.sendNotification({endpoint:x.endpoint,keys:{p256dh:x.p256dh,auth:x.auth}},JSON.stringify({title,body,url:APP+'#elo'}),{TTL:7200,urgency:"high",timeout:8000});
+    await webpush.sendNotification({endpoint:x.endpoint,keys:{p256dh:x.p256dh,auth:x.auth}},JSON.stringify({title,body,url:APP+(photoIds?'#fotok/'+eventId:'#elo'),tag:(photoIds?'photos-':'race-')+eventId}),{TTL:7200,urgency:"high",timeout:8000});
     await sb.from("vili_push_subscriptions").update({last_sent_at:new Date().toISOString(),failed_count:0}).eq("endpoint",x.endpoint);
     sent++;
    }catch(err){
@@ -104,7 +129,11 @@ async function dispatch(settings:any){
     console.error("vili push failed",status,String(err).slice(0,200));failed++;
    }
   }
-  await sb.from("vili_push_state").update({last_notified_at:new Date().toISOString()}).eq("event_id",eventId);
+  if(photoIds){
+   if(sent===before&&subs.data?.length)await sb.from("photos").update({push_claimed_at:null}).in("id",photoIds).eq("push_claimed_at",now.toISOString());
+   continue;
+  }
+  if(sent>before)await sb.from("vili_push_state").update({last_notified_at:new Date().toISOString()}).eq("event_id",eventId);
  }
  return {ok:true,changed,push_sent:sent,push_failed:failed};
 }
