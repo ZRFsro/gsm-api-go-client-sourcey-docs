@@ -28,9 +28,37 @@ async function failedLoginAttempt(limit:any){
  const {error}=await sb.from("web_login_attempts").upsert({client_hash:limit.key,failed_count,window_started:within?limit.row.window_started:new Date(now).toISOString(),blocked_until},{onConflict:"client_hash"});
  if(error)throw error;
 }
-async function auth(req:Request){let t=token(req);if(t.length!==64||!Array.from(t).every(c=>"0123456789abcdef".includes(c)))return null;let q=await sb.from("web_sessions").select("role").eq("token_hash",await sha(t)).gt("expires_at",new Date().toISOString()).maybeSingle();return q.data?.role||null}
+async function auth(req:Request){let t=token(req);if(t.length!==64||!Array.from(t).every(c=>"0123456789abcdef".includes(c)))return null;let q=await sb.from("web_sessions").select("role").eq("token_hash",await sha(t)).gt("expires_at",new Date().toISOString()).maybeSingle();if(q.error)throw q.error;return q.data?.role||null}
 const uid=(v:any)=>typeof v==="string"&&v.length===36&&Array.from(v).every(c=>"0123456789abcdefABCDEF-".includes(c));
 function num(v:any){if(v===null||v===undefined||v==="")return null;let n=Number(v);if(!Number.isInteger(n)||n<0||n>99999)throw Error("Hibás számérték");return n}
+async function photoList(album: string | null, metadataOnly: boolean) {
+ if (metadataOnly) {
+  const {data,error} = await sb.from("photos").select("id,event_id").order("created_at",{ascending:false});
+  if (error) throw error;
+  return data || [];
+ }
+ let query = sb.from("photos").select("id,event_id,caption,created_at,storage_path").order("created_at",{ascending:false});
+ if (album) query = query.eq("event_id",album);
+ const {data,error} = await query;
+ if (error) throw error;
+ const rows = data || [];
+ if (!rows.length) return [];
+
+ const bucket = sb.storage.from("vili-photos");
+ const links = new Map<string,string>();
+ for (let i=0; i<rows.length; i+=100) {
+  const paths = rows.slice(i,i+100).map(row=>row.storage_path);
+  const batch = await bucket.createSignedUrls(paths,900);
+  if (batch.error) throw batch.error;
+  for (const file of batch.data || []) {
+   if (file.path && file.signedUrl) links.set(file.path,file.signedUrl);
+  }
+ }
+ return rows.map(({id,event_id,caption,created_at,storage_path})=>({
+  id,event_id,caption,created_at,signedUrl:links.get(storage_path) || ""
+ }));
+}
+
 async function main(req:Request):Promise<Response>{
 let u=new URL(req.url),a=u.searchParams.get("action")||"";
 if(req.method==="OPTIONS")return new Response(null,{status:204,headers:{...cors}});
@@ -57,9 +85,34 @@ let role=await auth(req);
 if(req.method==="GET"&&a==="whoami")return json({role});
 if(req.method==="POST"&&a==="logout"){let t=token(req);if(t)await sb.from("web_sessions").delete().eq("token_hash",await sha(t));return json({ok:true},200,{"Set-Cookie":ck("",0)})}
 if(!role)return err("Jelentkezz be a jelszóval.",401);
-if(req.method==="GET"&&a==="events"){let es=await sb.from("events").select("*").order("date",{ascending:false});if(es.error)throw es.error;let ps=await sb.from("photos").select("id,event_id,caption,created_at,storage_path").order("created_at",{ascending:false});if(ps.error)throw ps.error;const signed=await Promise.all((ps.data||[]).map(async (p:any)=>{let r=await sb.storage.from("vili-photos").createSignedUrl(p.storage_path,900);return {id:p.id,event_id:p.event_id,caption:p.caption,created_at:p.created_at,signedUrl:r.data?.signedUrl||""}}));const {data:device}=await sb.from("ftl_collector_keys").select("last_used_at,active").eq("key_name","synology").maybeSingle();
-const live=await sb.from("event_live_updates").select("*").order("created_at",{ascending:false}).limit(500);if(live.error)throw live.error;
-return json({events:(es.data||[]).map(e=>({...e,photos:signed.filter(p=>p.event_id===e.id),live_updates:(live.data||[]).filter(x=>x.event_id===e.id).slice(0,20)})),role,collector:{last_seen:device?.last_used_at||null,configured:!!device?.active}})}
+if (req.method==="GET" && a==="album") {
+ const album = u.searchParams.get("id");
+ if (!uid(album)) return err("Érvénytelen album.",400);
+ return json({photos:await photoList(album,false)});
+}
+if (req.method==="GET" && a==="events") {
+ // Earlier installed clients expect the photo links in the event response.
+ const [races,photos,device,live] = await Promise.all([
+  sb.from("events").select("*").order("date",{ascending:false}),
+  photoList(null,u.searchParams.get("photos")==="metadata"),
+  sb.from("ftl_collector_keys").select("last_used_at,active").eq("key_name","synology").maybeSingle(),
+  sb.from("event_live_updates").select("*").order("created_at",{ascending:false}).limit(500)
+ ]);
+ if (races.error) throw races.error;
+ if (live.error) throw live.error;
+ const events = (races.data || []).map(event=>({
+  ...event, photos:[] as typeof photos, live_updates:[] as NonNullable<typeof live.data>
+ }));
+ const byId = new Map(events.map(event=>[event.id,event] as const));
+ for (const photo of photos) byId.get(photo.event_id)?.photos.push(photo);
+ for (const update of live.data || []) {
+  const items = byId.get(update.event_id)?.live_updates;
+  if (items && items.length<20) items.push(update);
+ }
+ return json({events,role,collector:{
+  last_seen:device.data?.last_used_at || null,configured:!!device.data?.active
+ }});
+}
 if(req.method==="GET"&&a==="photo"){let id=u.searchParams.get("id");if(!uid(id))return err("Hibás fotó",400);let p=await sb.from("photos").select("storage_path").eq("id",id).maybeSingle();if(!p.data)return err("Fotó nem található",404);let f=await sb.storage.from("vili-photos").download(p.data.storage_path);if(f.error||!f.data)return err("Fotó nem található",404);return new Response(await f.data.arrayBuffer(),{headers:{"Content-Type":"image/jpeg",...h}})}
 if(role!=="admin")return err("Csak szülő szerkeszthet",403);
 if(req.method==="POST"&&a==="live-update"){
@@ -86,7 +139,15 @@ if(req.method==="POST"&&a==="live-update"){
 }
 if(req.method==="POST"&&a==="save-event"){let b=await req.json();if(typeof b.name!=="string"||!b.name.trim()||b.name.length>160||typeof b.date!=="string"||b.date.length!==10||!Array.from(b.date).every(c=>"0123456789-".includes(c)))return err("Név és érvényes dátum kötelező",400);let link=String(b.source_url||"");if(link&&(!link.startsWith("https://")||link.length>1200))return err("Csak HTTPS link használható",400);
 let record={name:b.name.trim(),date:b.date,city:String(b.city||"").slice(0,240),category:String(b.category||"").slice(0,120),rank:num(b.rank),field_size:num(b.field_size),wins:num(b.wins),losses:num(b.losses),source_url:link,notes:String(b.notes||"").slice(0,8000),bouts:Array.isArray(b.bouts)?b.bouts.slice(0,100).map((x:any)=>({stage:String(x.stage||"").slice(0,90),opponent:String(x.opponent||"").slice(0,180),my_score:num(x.my_score),their_score:num(x.their_score)})):[],updated_at:new Date().toISOString()};
-let q=b.id&&uid(b.id)?sb.from("events").update(record).eq("id",b.id).select("id").single():sb.from("events").insert(record).select("id").single();let r=await q;if(r.error)throw r.error;return json({ok:true,id:r.data.id})}
+if (b.id && !uid(b.id)) return err("Hibás versenyazonosító",400);
+const changes = b.id && Array.isArray(b.changed)
+ ? Object.fromEntries(Object.entries(record).filter(([key])=>key==="updated_at" || b.changed.includes(key)))
+ : record;
+const query = b.id ? sb.from("events").update(changes).eq("id",b.id) : sb.from("events").insert(record);
+const result = await query.select("id").single();
+if (result.error) throw result.error;
+return json({ok:true,id:result.data.id});
+}
 if(req.method==="POST"&&a==="delete-event"){let b=await req.json();if(!uid(b.id))return err("Hibás verseny",400);let ps=await sb.from("photos").select("storage_path").eq("event_id",b.id);if(ps.data?.length)await sb.storage.from("vili-photos").remove(ps.data.map(x=>x.storage_path));let r=await sb.from("events").delete().eq("id",b.id);if(r.error)throw r.error;return json({ok:true})}
 if(req.method==="POST"&&a==="add-photo"){let b=await req.json();if(!uid(b.event_id)||typeof b.base64!=="string"||b.base64.length>4200000)return err("Érvénytelen fotó",400);let bytes=Uint8Array.from(atob(b.base64),c=>c.charCodeAt(0));if(bytes.length<100||bytes.length>3000000||bytes[0]!==255||bytes[1]!==216||bytes[2]!==255)return err("Csak 3 MB alatti JPEG képet lehet feltölteni",400);let p=b.event_id+"/"+crypto.randomUUID()+".jpg",up=await sb.storage.from("vili-photos").upload(p,bytes,{contentType:"image/jpeg",upsert:false});if(up.error)throw up.error;let add=await sb.from("photos").insert({event_id:b.event_id,storage_path:p});if(add.error){await sb.storage.from("vili-photos").remove([p]);throw add.error}return json({ok:true})}
 if(req.method==="POST"&&a==="optimize-photo"){

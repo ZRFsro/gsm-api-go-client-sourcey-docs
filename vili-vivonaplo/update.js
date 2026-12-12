@@ -32,11 +32,14 @@
     if(!version)throw Error('A frissítés még nem elérhető. Próbáld újra később.');
     return version;
   }
+  let checkedAt = 0;
   async function check(force=false){
+    if (!force && available===current && Date.now()-checkedAt<60000) return true;
     if(document.hidden||!navigator.onLine)return false;
     pendingCheck ||= latest().finally(()=>{pendingCheck=null});
     try{
       available=await pendingCheck;
+      checkedAt=Date.now();
       if(available!==current&&!document.querySelector('dialog[open]')&&(force||available!==dismissedVersion)){
         lastFocus=document.activeElement;error.textContent='';dialog.showModal();button.focus();
       }
@@ -60,6 +63,7 @@
   document.addEventListener('visibilitychange',()=>{if(!document.hidden)check()});
   document.addEventListener('close',event=>{if(event.target!==dialog&&available&&available!==current)check()},true);
   window.addEventListener('online',()=>check());
-  window.addEventListener('pageshow',()=>check());
-  setInterval(check,6*60*60*1000);check();
+  window.addEventListener('pageshow',event=>{if(event.persisted)check()});
+  setInterval(check,6*60*60*1000);
+  // A fresh online navigation already fetched index.html. Check again on resume.
 })();

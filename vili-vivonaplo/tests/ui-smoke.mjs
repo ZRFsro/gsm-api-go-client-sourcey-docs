@@ -4,7 +4,7 @@ import {readFile} from "node:fs/promises";
 import path from "node:path";
 
 const root=path.resolve("vili-vivonaplo");
-const types={".html":"text/html; charset=utf-8",".js":"text/javascript",".png":"image/png",".webmanifest":"application/manifest+json"};
+const types={".html":"text/html; charset=utf-8",".js":"text/javascript",".png":"image/png",".webp":"image/webp",".webmanifest":"application/manifest+json"};
 const hostedApi="https://dcmmpkjfgjaqdzhzmzuh.supabase.co/functions/v1/";
 const fixtures=new Map();
 const server=createServer(async(req,res)=>{
@@ -15,7 +15,7 @@ const server=createServer(async(req,res)=>{
    const fixture=fixtures.get(pathname.split('/').at(-1));
    if(!fixture){res.writeHead(404).end();return;}
    let raw='';for await(const chunk of req)raw+=chunk;
-   const reply=fixture(url.searchParams.get('action'),raw?JSON.parse(raw):null);
+   const reply=await fixture(url.searchParams.get('action'),raw?JSON.parse(raw):null,url.searchParams);
    res.writeHead(reply.status??200,{"Content-Type":"application/json","Cache-Control":"no-store"});
    res.end(JSON.stringify(reply.payload));
    return;
@@ -185,10 +185,11 @@ try {
   if(width===390){
     const adminPage=await browser.newPage({viewport:{width:390,height:820}});
     await adminPage.clock.setFixedTime(new Date('2026-11-21T08:15:00Z'));
-    let capturedEventId=null;
+    let capturedEventId=null, savedEvent=null;
     const resultSubmissions=[];
     await adminPage.goto(fixturePage((action,body)=>{
       const reply=(payload,status=200)=>({payload,status});
+      if(action==="save-event"){savedEvent=body;return reply({ok:true,id:body.id});}
       if(action==="add-photo"){capturedEventId=body.event_id;return reply({ok:true});}
       if(action==="live-update"){
         resultSubmissions.push(body);
@@ -221,6 +222,26 @@ try {
      "an out-of-order bout keeps the same id when retried and advances to the remaining opponent");
     await adminPage.locator('#closeBoutEntry').click();
     await adminPage.locator('[data-tab="events"]').click();
+    await adminPage.locator('#upcomingPanel [data-bout]').click();
+    check(await adminPage.locator('#boutEvent').inputValue()===sample[0].id,"parent shortcut targets today's race");
+    await adminPage.locator('#closeBoutEntry').click();
+    const card=adminPage.locator('[data-race="'+sample[1].id+'"]');
+    check(await card.locator('.bout-name').count()===0,"closed races defer the bout markup");
+    await card.locator('summary').click();
+    await card.locator('[data-edit]').click();
+    await adminPage.locator('#editExtra summary').click();
+    await adminPage.locator('#addEventBout').click();
+    const newRow=adminPage.locator('.bout-entry-row').last();
+    await newRow.locator('[name=stage]').fill('Csoport 2');
+    await newRow.locator('[name=opponent]').fill('Teszt | Anna');
+    await newRow.locator('[name=my_score]').fill('0');
+    await newRow.locator('[name=their_score]').fill('5');
+    check(await adminPage.locator('#editModal').evaluate(el=>el.scrollWidth<=el.clientWidth+1),"the editor fits on a phone");
+    await adminPage.locator('#editForm [type=submit]').click();
+    await adminPage.locator('#editModal').waitFor({state:'hidden'});
+    check(savedEvent.bouts.length===2&&savedEvent.bouts[0].opponent==='Teszt ellenfél'&&
+      savedEvent.bouts[1].my_score===0&&savedEvent.bouts[1].opponent==='Teszt | Anna'&&savedEvent.changed.join()==='bouts',
+      "editor preserves imported bouts, names, zero scores and untouched fields");
     await adminPage.locator('#newEvent').click();
     check(await adminPage.locator('#editModal[open] #eventName').isVisible(),"new event opens a keyboard-accessible dialog");
     check(!(await adminPage.locator('#eventRank').isVisible()),"advanced result fields start collapsed");
@@ -289,6 +310,42 @@ try {
     await refreshPage.locator('#toast').filter({hasText:'A napló frissítve.'}).waitFor();
     check(reads===4,"manual refresh still works for a finished race");
     await refreshPage.close();
+
+    const savedPage=await browser.newPage({viewport:{width:320,height:780}});
+    await savedPage.addInitScript(()=>sessionStorage.setItem('vili_token','saved-session'));
+    const requests=[];
+    let failEvents=false, failAlbum=true;
+    await savedPage.goto(fixturePage((action,body,params)=>{
+      requests.push([action,params.get('photos'),params.get('id')]);
+      if(action==='events'&&!failEvents)return {payload:{role:'family',events:[
+        {...sample[1],photos:[{id:'p1',event_id:sample[1].id}]}
+      ]}};
+      if(action==='album'&&!failAlbum)return {payload:{photos:[{id:'p1',signedUrl:'/icon-192.png'}]}};
+      return {status:503,payload:{error:'Próbahiba'}};
+    }));
+    await savedPage.locator('.race-card').waitFor();
+    check(requests.length===1&&requests[0][0]==='events'&&requests[0][1]==='metadata',
+      "restoring a saved login takes a single metadata request");
+    failEvents=true;
+    await savedPage.locator('#refreshResults').click();
+    await savedPage.locator('#loadRetry').waitFor();
+    check(await savedPage.locator('.race-card').isVisible(),"a failed refresh preserves the displayed results");
+    failEvents=false;
+    await savedPage.evaluate(()=>window.dispatchEvent(new Event('online')));
+    await savedPage.locator('#loadRetry').waitFor({state:'hidden'});
+    await savedPage.locator('#refreshResults:enabled').waitFor();
+    check(requests.length===3,"reconnecting reloads failed data only once");
+    await savedPage.locator('[data-tab=photos]').click();
+    check(requests.length===3,"the album list does not download any private links");
+    await savedPage.locator('.album-row').click();
+    await savedPage.locator('#albumStatus button').waitFor();
+    failAlbum=false;
+    await savedPage.locator('#albumStatus button').click();
+    await savedPage.locator('[data-view-photo]').click();
+    await savedPage.locator('#viewerModal[open]').waitFor();
+    check(requests.length===5&&requests.slice(3).every(([action,mode,id])=>action==='album'&&id===sample[1].id),
+      "retrying a photo request only loads the selected album");
+    await savedPage.close();
   }
  }
  }finally{await browser.close();}
