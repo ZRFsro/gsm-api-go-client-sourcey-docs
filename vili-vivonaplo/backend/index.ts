@@ -275,7 +275,11 @@ async function collectorAction(req:Request,action:string){
       // A partial source response can omit a table that was already imported.
       change.source_evidence={...prior,...ev,
         rows:ev.rows.length?ev.rows:prior.rows||[],
-        pool_results:ev.pool_results.length?ev.pool_results:prior.pool_results||[]};
+        pool_results:ev.pool_results.length?ev.pool_results.map((pool:any)=>{
+          const old=prior.pool_results?.find((p:any)=>p.round===pool.round&&p.source==="FTL screenshot");
+          if(!old||pool.opponents.length)return pool;
+          return {...pool,opponents:old.opponents,pool_number:old.pool_number,strip:old.strip,source:old.source};
+        }):prior.pool_results||[]};
       if(e.source_status==="complete"&&b.status==="updated")change.source_status="complete";
       if(b.rank!==null&&b.rank!==undefined)change.rank=num(b.rank);
       if(b.field_size!==null&&b.field_size!==undefined)change.field_size=num(b.field_size);
