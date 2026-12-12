@@ -176,6 +176,26 @@ async function collectorOK(req:Request){
 }
 function safeStr(v:unknown,limit=300){return String(v??"").slice(0,limit)}
 function isFTL(v:unknown){try{const u=new URL(String(v));return u.protocol==="https:"&&["www.fencingtimelive.com","fencingtimelive.com"].includes(u.hostname)}catch{return false}}
+function preserveCompleteBouts(previous:any, change:any) {
+ if(previous.source_status!=="complete" || !Array.isArray(previous.bouts) || !previous.bouts.length) return;
+ if(!Array.isArray(change.bouts) || change.bouts.length<previous.bouts.length) {
+  delete change.bouts;
+  delete change.wins;
+  delete change.losses;
+ }
+ if(change.source_evidence?.pool_results && Array.isArray(previous.source_evidence?.pool_results)){
+  const pools=change.source_evidence.pool_results;
+  for(const old of previous.source_evidence.pool_results){
+   if(!old.round_id)continue;
+   const pool=pools.find((p:any)=>p.round_id===old.round_id);
+   if(!pool){pools.push(old);continue;}
+   for(const key of ["round","strip","pool_number","pool_size","pool_rank","overall_rank","overall_size","wins","touches_scored","touches_received"]){
+    if(pool[key]==null && old[key]!=null)pool[key]=old[key];
+   }
+   if(!pool.opponents?.length && old.opponents?.length)pool.opponents=old.opponents;
+  }
+ }
+}
 function cleanEvidence(value:any){
  const rows=Array.isArray(value?.rows)?value.rows.slice(0,80).map((r:any)=>safeStr(r,220)):[];
  const title=safeStr(value?.title,180);
@@ -263,10 +283,11 @@ async function collectorAction(req:Request,action:string){
    if(req.method!=="POST")return err("Hibás metódus",405);
    const b=await req.json();
    if(!uid(b.event_id)||!isFTL(b.source_url))return err("Hibás versenyazonosító vagy forrás",400);
-   const {data:e,error:findError}=await sb.from("events").select("id,source_url,source_status,source_evidence").eq("id",b.event_id).maybeSingle();
+   const {data:e,error:findError}=await sb.from("events").select("id,source_url,source_status,source_evidence,bouts").eq("id",b.event_id).maybeSingle();
    if(findError||!e||e.source_url!==b.source_url)return err("Forrásazonosító nem egyezik",400);
    const acceptable=["awaiting_login","scanning","updated","complete","login_required","no_results","error"];
    if(!acceptable.includes(b.status))return err("Hibás forrásállapot",400);
+   if(e.source_status==="complete" && !["updated","complete"].includes(b.status))return json({ok:true,status:"complete"});
    const change:any={source_checked_at:new Date().toISOString(),source_status:b.status,source_last_error:b.status==="error"?safeStr(b.message,300):null};
    if(b.status==="updated"||b.status==="complete"){
       if(b.fencer_confirmed!==true)return err("A vívó azonosítása hiányzik",400);
@@ -289,6 +310,7 @@ async function collectorAction(req:Request,action:string){
         change.bouts=b.bouts.slice(0,100).map((x:any)=>({stage:safeStr(x.stage,70),opponent:safeStr(x.opponent,130),my_score:num(x.my_score),their_score:num(x.their_score)}));
       }
       const obs=Array.isArray(b.observations)?b.observations.slice(0,60).map((x:any)=>({stage:safeStr(x.stage,60),raw:safeStr(x.raw,220)})):ev.rows.map((raw:string)=>({stage:"",raw}));
+      preserveCompleteBouts(e,change);
       const fingerprint=await sha(JSON.stringify(obs)+JSON.stringify({rank:change.rank??null,bouts:change.bouts??null}));
       const up=await sb.from("ftl_observations").upsert({event_id:e.id,content_hash:fingerprint,source_url:e.source_url,observations:obs},{onConflict:"event_id,content_hash",ignoreDuplicates:true});
       if(up.error)throw up.error;
