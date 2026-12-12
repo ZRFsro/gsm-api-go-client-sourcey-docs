@@ -57,3 +57,46 @@ test('retries without writing when the name is absent, login expired or two comp
   assert.deepEqual(found,{status});
  }
 });
+
+import {readWithSession,LoginRequired} from './collector.mjs';
+import {runCycle} from './collector.mjs';
+import {collect,PageLoadTimeout} from './collector.mjs';
+test('slow optional pool summary retains scores and final rank; login still stops writes',async()=>{
+ const origin='https://www.fencingtimelive.com', id='A'.repeat(32);
+ const source_url=origin+'/events/competitors/'+id;
+ const scores=origin+'/pools/scores/'+id+'/R1', final=origin+'/events/results/'+id;
+ const bout={opponent:'Example',my_score:5,their_score:2};
+ const base={rows:[],bouts:[],rank:null,confirmed:true};
+ const writes=[];
+ const run=summary=>collect({id:1,source_url},async url=>{
+  if(url===source_url)return {...base,links:[{url:scores},{url:final}]};
+  if(url===scores)return {...base,bouts:[bout],links:[{url:scores.replace('/scores/','/results/')}]};
+  if(url===final)return {...base,rank:3,field_size:20};
+  return summary();
+ },async(_,body)=>writes.push(body),()=>{});
+ await assert.rejects(run(()=>({login:true})),LoginRequired);
+ await assert.rejects(run(()=>{throw Error('offline')}),/offline/);
+ assert.equal(writes.length,0);
+ assert.equal(await run(()=>{throw new PageLoadTimeout()}),'updated');
+ assert.equal(writes[0].rank,3);
+ assert.deepEqual(writes[0].bouts,[{...bout,stage:'Csoport 1'}]);
+ assert.equal(await run(()=>({...base,pool_results:[{round_id:'R1',overall_rank:4}]})),'complete');
+ assert.equal(writes[1].evidence.pool_results[0].overall_rank,4);
+});
+test('login failure preserves completed events and avoids duplicate warnings', async()=>{
+ const item=(id,source_status)=>({id,source_status,source_url:boys});
+ const schedule={events:[item(1,'updated'),item(2,'complete'),item(3,'login_required')]};
+ const writes=[];
+ const result=await runCycle(schedule,assert.fail,async()=>{throw new LoginRequired()},assert.fail,
+  async(action,body)=>writes.push([action,body]),assert.fail,assert.fail);
+ assert.equal(result,'login_required');
+ assert.deepEqual(writes,[['update',{event_id:1,source_url:boys,status:'login_required'}]]);
+});
+test('one attempt across cycles, rearm only on confirmed access',async()=>{
+ let held=false,n=0;const lock={locked:()=>held,lock:()=>held=true,clear:()=>held=false};
+ const url='https://www.fencingtimelive.com/events/competitors/'+ 'a'.repeat(32);
+ for(let i=0;i<3;i++)await assert.rejects(readWithSession(url,async()=>({login:true}),async()=>{n++;return false},lock),LoginRequired);
+ assert.equal(n,1);
+ await readWithSession(url,async()=>({url,loaded:true,confirmed:true}),null,lock);
+ assert.equal(held,false);
+});
