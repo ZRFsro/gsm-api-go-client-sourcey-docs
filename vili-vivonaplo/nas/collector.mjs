@@ -131,11 +131,12 @@ async function reconnect(){
  return false;
 }
 async function visit(url){return readWithSession(url,readPage,reconnect)}
+export class PageLoadTimeout extends Error {}
 async function readPage(url){
  if(!isFTL(url))throw Error('Unapproved source host');const c=await browser();await c.call('Page.navigate',{url});
  const samePage=u=>typeof u==='string'&&u.split('#')[0]===url.split('#')[0];
  let last;for(let n=0;n<80;n++){await sleep(500);try{last=await c.evaluate(extraction);if(last.login){if(n>=2)return last;continue;}if(!samePage(last.url))continue;if(last.loaded&&(last.confirmed||last.links.length>10||last.tournaments.length>0)&&n>=5)return last;}catch{}}
- if(samePage(last?.url)&&last.loaded)return last;throw Error('Competition page did not finish loading: '+url);
+ if(samePage(last?.url)&&last.loaded)return last;throw new PageLoadTimeout('Competition page did not finish loading: '+url);
 }
 const eventPath=/^\/events\/(?:view|competitors)\/[a-f0-9]{32}\/?$/i;
 export function scheduleCandidates(links,category){
@@ -179,23 +180,37 @@ export async function resolveScheduledEvent(event,loadPage,saveSource){
   source_url:url,fencer_confirmed:true,evidence:{title:page.title,rows:page.rows}});
  return {status:'linked',event:{...event,source_url:url}};
 }
-async function collect(event){
- const first=await visit(event.source_url);if(first.login)throw new LoginRequired();
+export async function collect(event,load=visit,send=api,report=log){
+ let missingSummary=false;
+ const first=await load(event.source_url);if(first.login)throw new LoginRequired();
  const eventId=new URL(event.source_url).pathname.split('/').find(x=>/^[A-F0-9]{32}$/i.test(x));
  const urls=[...new Set(first.links.map(l=>l.url).filter(u=>isFTL(u)&&u.includes(eventId)&&/\/(events\/results|pools\/scores|tableaus\/scores)\//.test(u)))];
  let confirmed=first.confirmed,rank=null,field_size=null,bouts=[],evidence=[...(first.rows||[])],pool=0;const poolResults=new Map();
- for(const url of urls){const page=url===event.source_url?first:await visit(url);if(page.login)throw new LoginRequired();confirmed ||= page.confirmed;evidence.push(...page.rows);if(page.rank!==null){rank=page.rank;field_size=page.field_size}
+ for(const url of urls){const page=url===event.source_url?first:await load(url);if(page.login)throw new LoginRequired();confirmed ||= page.confirmed;evidence.push(...page.rows);if(page.rank!==null){rank=page.rank;field_size=page.field_size}
   const round=url.includes('/pools/scores/')?++pool:0;bouts.push(...page.bouts.map(b=>({...b,stage:round?'Csoport '+round:b.stage})));
   if(round&&page.poolOpponents?.length)poolResults.set(url.split("/").pop(),{round_id:url.split("/").pop(),round,opponents:page.poolOpponents});
   for(const p of page.pool_results||[])poolResults.set(p.round_id,{...poolResults.get(p.round_id),...p,...(round?{round}: {})});
-  if(round){const resultUrl=page.links.find(l=>l.url.includes('/pools/results/')&&l.url.endsWith('/'+url.split('/').pop()))?.url;if(resultUrl){const result=await visit(resultUrl);evidence.push(...result.rows);for(const p of result.pool_results||[])poolResults.set(p.round_id,{...poolResults.get(p.round_id),...p});}}
+  if(round){
+   const resultUrl=page.links.find(l=>isFTL(l.url)&&l.url.includes('/pools/results/')&&l.url.endsWith('/'+url.split('/').pop()))?.url;
+   if(resultUrl)try{
+    const result=await load(resultUrl);
+    if(result.login)throw new LoginRequired();
+    evidence.push(...result.rows);
+    for(const p of result.pool_results||[])poolResults.set(p.round_id,{...poolResults.get(p.round_id),...p});
+   }catch(error){
+    if(!(error instanceof PageLoadTimeout))throw error;
+    missingSummary=true;
+    report('pool_summary_timeout',{id:event.id,round});
+   }
+  }
   await sleep(800);
  }
- if(!confirmed){await api('update',{event_id:event.id,source_url:event.source_url,status:'no_results'});return 'no_results'}
+ if(!confirmed){await send('update',{event_id:event.id,source_url:event.source_url,status:'no_results'});return 'no_results'}
  const unique=[...new Map(bouts.map(b=>[JSON.stringify(b),b])).values()];
  const body={event_id:event.id,source_url:event.source_url,status:rank!==null?'complete':'updated',fencer_confirmed:true,evidence:{title:first.title,rows:[...new Set(evidence)].slice(0,60),pool_results:[...poolResults.values()]},rank,field_size};
  if(unique.length){body.bouts=unique;body.wins=unique.filter(b=>b.my_score>b.their_score).length;body.losses=unique.filter(b=>b.my_score<b.their_score).length;}
- await api('update',body);log('imported',{event:event.name,rank,bouts:unique.length});return body.status;
+ if(missingSummary)body.status='updated';
+ await send('update',body);report('imported',{event:event.name,rank,bouts:unique.length});return body.status;
 }
 let lastDiscovery=0,discoveryState=null;
 async function discover(){
@@ -292,4 +307,5 @@ async function main(){
 }
 async function selfTest(){mkdirSync('/state',{recursive:true});log('test_started',{initial_events:0});try{for(let i=0;i<150;i++){await discover();if(!discoveryState&&lastDiscovery)break;}if(discoveryState)throw Error('Discovery test did not finish');for(const e of testEvents)await collect(e);writeFileSync('/state/discovery-test.json',JSON.stringify({finished_at:new Date().toISOString(),initial_events:0,production_writes:0,updates:testUpdates,events:testEvents},null,2));log('test_complete',{events:testEvents.length,updates:testUpdates});}finally{if(client){await client.call('Page.close').catch(()=>{});client.close()}}}
 if(TEST)selfTest().catch(e=>{log('test_error',{message:e.message});process.exit(1)});else if(process.env.VILI_RUN==='1')main().catch(e=>{console.error(e.message);process.exit(1)});
+
 
