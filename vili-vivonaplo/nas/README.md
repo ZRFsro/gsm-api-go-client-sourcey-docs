@@ -104,3 +104,11 @@ U10 Férfi Tőr – Jövő Bajnokai Törekvés 2026. Beolvasta a 17/29-es
 helyezést és mind a 10 asszót. A próba a valódi naplóba nem írt.
 Az U12-es névsor nem adott téves találatot.
 
+
+## Főtábla előtti összesített kiemelés
+
+A gyűjtő a főtábla saját Seeding hivatkozásán a seedList táblázat Seed oszlopát olvassa. A verseny és a forduló azonosítójának egyeznie kell. A Rank oszlop és az utolsó csoportkör helyezése más adat. Az ellenőrzött kiemelés a source_evidence.post_pool mezőbe kerül, a végső helyezés külön marad.
+
+A régebbi beágyazott gyűjtő mellett a vili-seeding projekt ugyanazt a böngészőt használja külön lapon. Beállítása VILI_SEED_ONLY=1, FTL_GOOGLE_RECONNECT=0, network_mode=container:vili-ftl-browser. Saját nas-seeding-v1 kulcsa csak a collector-seeding művelethez használható. A kulcsot ne tedd a tárolóba. A fő gyűjtő teljes frissítése után a kiegészítő a sikeres automatikus import ellenőrzését követően leállítható. A böngészőkonténer cseréjekor a kiegészítőt is újra létre kell hozni a hálózati kapcsolat miatt.
+
+A kiegészítő 06 és 22 óra között tízpercenként kérdezi le a hiányokat. Függő kiemelésnél három percenként próbálkozik, hibánál tíz percet vár. Csak az utóbbi négy nap és az aktuális nap érintett. A sikeres olvasást a seed_verified naplóbejegyzés és a post_pool.verified_at időbélyeg jelzi. Eltérő kézi adat esetén ellenőrizd a hivatalos rangsort.
