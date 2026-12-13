@@ -25,6 +25,17 @@ export function extractPage(){
  const tournaments=Array.from(document.querySelectorAll('tr[data-uniqueid]')).map(r=>({id:r.getAttribute('data-uniqueid'),name:txt(r.cells[0]),location:txt(r.cells[1]),dates:txt(r.cells[2])})).filter(r=>/^[A-F0-9]{32}$/i.test(r.id));
  const out={url:location.href,title:document.title,links,tournaments,login:!!document.querySelector('#loginForm')||location.pathname.startsWith('/account/login'),confirmed:false,rank:null,field_size:null,bouts:[],rows:[],loaded:!document.body.innerText.includes('Loading, please wait')};
  out.pool_results=[];
+ if(location.pathname.startsWith('/rounds/seeding/')){
+  const entries=Array.from(document.querySelectorAll('#seedList tbody tr')).filter(r=>r.cells.length>=2);
+  const numbers=entries.map(r=>Number(txt(r.cells[0])));
+  const matches=entries.filter(r=>me(txt(r.cells[1])));
+  out.loaded &&= entries.length>=2 && numbers.every(n=>Number.isInteger(n)&&n>=1&&n<=entries.length) && new Set(numbers).size===entries.length;
+  if(out.loaded&&matches.length===1){
+   out.post_pool={rank:Number(txt(matches[0].cells[0])),size:entries.length,url:location.origin+location.pathname};
+   out.confirmed=true;
+  }
+  return out;
+ }
  const results=Array.from(document.querySelectorAll('#resultList tbody tr')).filter(r=>r.cells.length>=3);
  for(const r of results){if(me(txt(r.cells[1]))){const rank=txt(r.cells[0]);if(/^\d+T?$/.test(rank)){out.rank=Number(rank.replace(/T$/,''));out.field_size=results.length;out.confirmed=true;out.rows.push(txt(r));}}}
  if(location.pathname.includes('/pools/results/')&&out.rank!==null){out.pool_results.push({round_id:location.pathname.split('/').pop(),overall_rank:out.rank,overall_size:out.field_size});out.rank=null;out.field_size=null;}
@@ -180,13 +191,31 @@ export async function resolveScheduledEvent(event,loadPage,saveSource){
   source_url:url,fencer_confirmed:true,evidence:{title:page.title,rows:page.rows}});
  return {status:'linked',event:{...event,source_url:url}};
 }
+export async function readSeeding(tableau,links,load=visit){
+ if(!isFTL(tableau))return null;
+ const match=new URL(tableau).pathname.match(/^\/tableaus\/scores\/([a-f0-9]{32})\/([a-f0-9]{32})\/?$/i);
+ if(!match)return null;
+ const expected='/rounds/seeding/'+match[1]+'/'+match[2];
+ const valid=u=>isFTL(u)&&new URL(u).pathname.toLowerCase()===expected.toLowerCase();
+ const link=links?.find(l=>valid(l.url));
+ if(!link)return null;
+ const seed=await load(link.url);
+ if(seed.login)throw new LoginRequired();
+ const p=seed.post_pool;
+ if(!seed.confirmed||!seed.loaded||!valid(p?.url)||!Number.isInteger(p.rank)||!Number.isInteger(p.size)||p.size<2||p.rank<1||p.rank>p.size)return null;
+ return p;
+}
 export async function collect(event,load=visit,send=api,report=log){
- let missingSummary=false;
+ let missingSummary=false,postPool=null;
  const first=await load(event.source_url);if(first.login)throw new LoginRequired();
  const eventId=new URL(event.source_url).pathname.split('/').find(x=>/^[A-F0-9]{32}$/i.test(x));
  const urls=[...new Set(first.links.map(l=>l.url).filter(u=>isFTL(u)&&u.includes(eventId)&&/\/(events\/results|pools\/scores|tableaus\/scores)\//.test(u)))];
  let confirmed=first.confirmed,rank=null,field_size=null,bouts=[],evidence=[...(first.rows||[])],pool=0;const poolResults=new Map();
  for(const url of urls){const page=url===event.source_url?first:await load(url);if(page.login)throw new LoginRequired();confirmed ||= page.confirmed;evidence.push(...page.rows);if(page.rank!==null){rank=page.rank;field_size=page.field_size}
+  if(!postPool&&url.includes('/tableaus/scores/')&&page.confirmed){
+   try{postPool=await readSeeding(url,page.links,load)}
+   catch(error){if(error instanceof LoginRequired)throw error;report('seeding_unavailable',{id:event.id})}
+  }
   const round=url.includes('/pools/scores/')?++pool:0;bouts.push(...page.bouts.map(b=>({...b,stage:round?'Csoport '+round:b.stage})));
   if(round&&page.poolOpponents?.length)poolResults.set(url.split("/").pop(),{round_id:url.split("/").pop(),round,opponents:page.poolOpponents});
   for(const p of page.pool_results||[])poolResults.set(p.round_id,{...poolResults.get(p.round_id),...p,...(round?{round}: {})});
@@ -208,6 +237,7 @@ export async function collect(event,load=visit,send=api,report=log){
  if(!confirmed){await send('update',{event_id:event.id,source_url:event.source_url,status:'no_results'});return 'no_results'}
  const unique=[...new Map(bouts.map(b=>[JSON.stringify(b),b])).values()];
  const body={event_id:event.id,source_url:event.source_url,status:rank!==null?'complete':'updated',fencer_confirmed:true,evidence:{title:first.title,rows:[...new Set(evidence)].slice(0,60),pool_results:[...poolResults.values()]},rank,field_size};
+ if(postPool)body.evidence.post_pool=postPool;
  if(unique.length){body.bouts=unique;body.wins=unique.filter(b=>b.my_score>b.their_score).length;body.losses=unique.filter(b=>b.my_score<b.their_score).length;}
  if(missingSummary)body.status='updated';
  await send('update',body);report('imported',{event:event.name,rank,bouts:unique.length});return body.status;
@@ -348,7 +378,7 @@ async function park(){
 const slotFile='/state/last-discovery-slot';
 async function main(){
  if(!API||!TOKEN)throw Error('Missing collector configuration');
- mkdirSync('/state',{recursive:true});log('starting',{version:'nas_eco_v1'});
+ mkdirSync('/state',{recursive:true});log('starting',{version:'nas_eco_v1_seeding_v2'});
  let lastSlot=existsSync(slotFile)?readFileSync(slotFile,'utf8').trim():'';
  const lastChecks=new Map();
  let retryAt=0,previousMode='',checkedSlot=lastSlot;
@@ -399,6 +429,47 @@ async function main(){
  }
 }
 async function selfTest(){mkdirSync('/state',{recursive:true});log('test_started',{initial_events:0});try{for(let i=0;i<150;i++){await discover();if(!discoveryState&&lastDiscovery)break;}if(discoveryState)throw Error('Discovery test did not finish');for(const e of testEvents)await collect(e);writeFileSync('/state/discovery-test.json',JSON.stringify({finished_at:new Date().toISOString(),initial_events:0,production_writes:0,updates:testUpdates,events:testEvents},null,2));log('test_complete',{events:testEvents.length,updates:testUpdates});}finally{if(client){await client.call('Page.close').catch(()=>{});client.close()}}}
-if(TEST)selfTest().catch(e=>{log('test_error',{message:e.message});process.exit(1)});else if(process.env.VILI_RUN==='1')main().catch(e=>{console.error(e.message);process.exit(1)});
+// Optional companion for NAS installations still running the embedded legacy collector.
+// Uses a separate tab and a server key limited to missing seedings.
+export async function fetchSeedForEvent(event,load=visit){
+ const first=await load(event.source_url);
+ if(first.login)throw new LoginRequired();
+ const id=new URL(event.source_url).pathname.split('/').find(x=>/^[a-f0-9]{32}$/i.test(x));
+ if(!id)return null;
+ for(const {url} of first.links||[]){
+  if(!isFTL(url)||!new URL(url).pathname.toLowerCase().startsWith('/tableaus/scores/'+id.toLowerCase()+'/'))continue;
+  const page=await load(url);
+  if(page.login)throw new LoginRequired();
+  if(!page.confirmed)continue;
+  const p=await readSeeding(url,page.links,load);
+  if(p)return p;
+ }
+ return null;
+}
+async function seedingLoop(){
+ if(!API||!TOKEN)throw Error('Missing configuration');
+ mkdirSync('/state',{recursive:true});
+ log('seeding_v1');
+ while(true){
+  const night=sleepUntilMorning(Date.now());
+  if(night){await sleep(night);continue}
+  let minutes=10;
+  try{
+   const schedule=await api('seeding');
+   if(schedule.events.length)minutes=3;
+   for(const event of schedule.events){
+    const p=await fetchSeedForEvent(event);
+    if(!p)continue;
+    await api('seeding',{event_id:event.id,source_url:event.source_url,post_pool:p});
+    log('seed_verified',{rank:p.rank,size:p.size});
+   }
+  }catch(error){minutes=10;log(error instanceof LoginRequired?'login_required':'seeding_retry',{message:String(error.message).slice(0,120)})}
+  finally{
+   if(client){await client.call('Page.close').catch(()=>{});client.close();client=null;targetId=null;}
+  }
+  await sleep(minutes*minute);
+ }
+}
+if(process.env.VILI_SEED_ONLY==='1')seedingLoop().catch(e=>{console.error(e.message);process.exit(1)});else if(TEST)selfTest().catch(e=>{log('test_error',{message:e.message});process.exit(1)});else if(process.env.VILI_RUN==='1')main().catch(e=>{console.error(e.message);process.exit(1)});
 
 
