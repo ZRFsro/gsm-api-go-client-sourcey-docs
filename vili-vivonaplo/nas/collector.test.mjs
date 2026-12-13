@@ -100,3 +100,46 @@ test('one attempt across cycles, rearm only on confirmed access',async()=>{
  await readWithSession(url,async()=>({url,loaded:true,confirmed:true}),null,lock);
  assert.equal(held,false);
 });
+
+import {extractPage,readSeeding} from './collector.mjs';
+const seedOrigin='https://www.fencingtimelive.com',pair='A'.repeat(32)+'/'+'B'.repeat(32);
+const tableau=seedOrigin+'/tableaus/scores/'+pair, seedUrl=seedOrigin+'/rounds/seeding/'+pair;
+const expected={rank:11,size:18,url:seedUrl};
+function seedFixture(bad=false){
+ const rows=Array.from({length:18},(_,i)=>({cells:[{innerText:String(i+1)},{innerText:i===10?'STERMENSZKY Vilmos':'Other'},{innerText:'6'}]}));
+ if(bad)rows.pop();
+ return Function('location','document','return ('+extractPage.toString()+')()')(new URL(seedUrl),{
+  querySelector:()=>null,body:{innerText:''},querySelectorAll:s=>s==='#seedList tbody tr'?rows:[]});
+}
+test('uses Seed, not Rank or the last pool position',async()=>{
+ const page=seedFixture();
+ assert.deepEqual(page.post_pool,expected);
+ assert.equal(page.rank,null);
+ const links=[{url:seedUrl.slice(0,-32)+'C'.repeat(32)},{url:seedUrl}];
+ assert.deepEqual(await readSeeding(tableau,links,async u=>{assert.equal(u,seedUrl);return page}),expected);
+ assert.equal(await readSeeding(tableau,links.slice(0,1),assert.fail),null);
+ assert.equal(await readSeeding(tableau,links,async()=>({...page,confirmed:false})),null);
+ assert.equal(await readSeeding(tableau,links,async()=>({...page,post_pool:{...expected,rank:19}})),null);
+ await assert.rejects(readSeeding(tableau,links,async()=>({login:true})),LoginRequired);
+});
+test('sends a verified seeding separately from final results',async()=>{
+ const source_url=seedOrigin+'/events/competitors/'+pair.split('/')[0];
+ const base={confirmed:true,rows:[],bouts:[],rank:null,links:[]};
+ const writes=[];
+ await collect({source_url,id:'test'},async u=>u===source_url?{...base,links:[{url:tableau}]}:u===tableau?{...base,links:[{url:seedUrl}]}:seedFixture(),async(_,b)=>writes.push(b),()=>{});
+ assert.deepEqual(writes[0].evidence.post_pool,expected);
+ assert.equal(writes[0].rank,null);
+});
+
+import {fetchSeedForEvent} from './collector.mjs';
+test('companion ignores unrelated tableau and reads exact seed for this event',async()=>{
+ const source_url=seedOrigin+'/events/competitors/'+pair.split('/')[0], seen=[];
+ const p=await fetchSeedForEvent({source_url},async url=>{
+  seen.push(url);
+  if(url===source_url)return {links:[{url:tableau.replace('A'.repeat(32),'F'.repeat(32))},{url:tableau}]};
+  if(url===tableau)return {confirmed:true,links:[{url:seedUrl}]};
+  return seedFixture();
+ });
+ assert.deepEqual(seen,[source_url,tableau,seedUrl]);
+ assert.deepEqual(p,expected);
+});
