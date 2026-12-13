@@ -165,12 +165,13 @@ if(req.method==="POST"&&a==="change-password"){let b=await req.json();if(!["admi
 return err("Ismeretlen kérés",404);
 }
 
-async function collectorOK(req:Request){
+async function collectorOK(req:Request,action:string){
   const tok=req.headers.get("X-Vili-Collector")||"";
   if(tok.length<32||tok.length>200)return false;
   const hash=await sha(tok);
   const {data,error}=await sb.from("ftl_collector_keys").select("key_name").eq("token_sha256",hash).eq("active",true).maybeSingle();
   if(error||!data)return false;
+  if((data.key_name==="nas-seeding-v1")!==(action==="collector-seeding"))return false;
   await sb.from("ftl_collector_keys").update({last_used_at:new Date().toISOString()}).eq("key_name",data.key_name).then(()=>{});
   return true;
 }
@@ -196,6 +197,14 @@ function preserveCompleteBouts(previous:any, change:any) {
   }
  }
 }
+function verifiedSeed(p:any,source:string){
+ if(!p||!isFTL(p.url)||!isFTL(source))return null;
+ const url=new URL(p.url);
+ const path=url.pathname.match(/^\/rounds\/seeding\/([a-f0-9]{32})\/[a-f0-9]{32}$/i);
+ const id=new URL(source).pathname.split('/').find(x=>/^[a-f0-9]{32}$/i.test(x));
+ if(!id||!path||path[1].toLowerCase()!==id.toLowerCase()||!Number.isInteger(p.rank)||!Number.isInteger(p.size)||p.rank<1||p.rank>p.size||p.size<2||p.size>99999)return null;
+ return {rank:p.rank,size:p.size,url:url.origin+url.pathname,source:'ftl_seeding',verified_at:new Date().toISOString(),label:'A főtábla előtti összesített kiemelés'};
+}
 function cleanEvidence(value:any){
  const rows=Array.isArray(value?.rows)?value.rows.slice(0,80).map((r:any)=>safeStr(r,220)):[];
  const title=safeStr(value?.title,180);
@@ -214,7 +223,33 @@ function isSamorinMiniFoilCup(title:string, city:string){
   && !/\b(girls?|women|female|lany|noi|ziacky|zacky|miniziacky|minizacky)\b/.test(competition);
 }
 async function collectorAction(req:Request,action:string){
- if(!await collectorOK(req))return err("Érvénytelen adatgyűjtő-jogosultság",401);
+ if(!await collectorOK(req,action))return err("Érvénytelen adatgyűjtő-jogosultság",401);
+ if(action==="collector-seeding"){
+   const from=new Date(Date.now()-4*86400000).toISOString().slice(0,10);
+   const until=new Date(Date.now()+3600000).toISOString().slice(0,10);
+   const {data,error}=await sb.from("events").select("id,date,source_url,source_evidence,source_status,updated_at,source_checked_at").gte("date",from).lte("date",until);
+   if(error)throw error;
+   const targets=(data||[]).filter((e:any)=>{
+     const p=e.source_evidence?.post_pool;
+     return isFTL(e.source_url)&&!isFTLSchedule(e.source_url)&&
+       e.source_checked_at&&e.updated_at&&(e.source_status==="complete"||e.source_evidence?.pool_results?.length)&&
+       (!p?.rank||p.source==="pool_results"||(p.source==="ftl_seeding"&&!p.verified_at));
+   });
+   if(req.method==="GET")return json({events:targets.map(({id,source_url})=>({id,source_url}))});
+   if(req.method!=="POST")return err("Hibás metódus",405);
+   const b=await req.json();
+   const e=targets.find((x:any)=>x.id===b.event_id&&x.source_url===b.source_url);
+   if(!e)return err("A verseny már nem vár kiemelésre",409);
+   const p=verifiedSeed(b.post_pool,e.source_url);
+   if(!p)return err("Érvénytelen kiemelés",400);
+   const prev=e.source_evidence?.post_pool;
+   if(prev?.source==="ftl_seeding"&&(prev.rank!==p.rank||prev.size!==p.size))return err("Eltérő kiemelés",409);
+   const value={...e.source_evidence,post_pool:{...prev,...p,verified_at:new Date().toISOString()}};
+   const saved=await sb.from("events").update({source_evidence:value}).eq("id",e.id).eq("source_url",e.source_url)
+     .eq("updated_at",e.updated_at).eq("source_checked_at",e.source_checked_at).select("id").maybeSingle();
+   if(saved.error)throw saved.error;
+   return saved.data?json({ok:true}):err("Időközben változott a verseny",409);
+ }
  if(action==="collector-schedule"){
    const now=new Date();
    const start=new Date(now.getTime()-3*86400000).toISOString().slice(0,10);
@@ -293,8 +328,10 @@ async function collectorAction(req:Request,action:string){
       if(b.fencer_confirmed!==true)return err("A vívó azonosítása hiányzik",400);
       const ev=cleanEvidence(b.evidence);
       const prior=e.source_evidence||{};
+      const seeded=verifiedSeed(b.evidence?.post_pool,e.source_url);
       // A partial source response can omit a table that was already imported.
       change.source_evidence={...prior,...ev,
+        ...(seeded&&(!prior.post_pool?.rank||['ftl_seeding','pool_results'].includes(prior.post_pool.source))?{post_pool:seeded}:{}),
         rows:ev.rows.length?ev.rows:prior.rows||[],
         pool_results:ev.pool_results.length?ev.pool_results.map((pool:any)=>{
           const old=prior.pool_results?.find((p:any)=>p.round===pool.round&&p.source==="FTL screenshot");
